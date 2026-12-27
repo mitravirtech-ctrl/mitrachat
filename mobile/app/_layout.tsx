@@ -1,3 +1,4 @@
+import '../src/lib/livekitSetup';
 import React, { useEffect, useState } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';

@@ -1,8 +1,9 @@
-import React from 'react';
-import { SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from '../../src/components/Avatar';
+import { useSocket } from '../../src/contexts/SocketContext';
 import { apiRequest } from '../../src/lib/api';
 
 export default function IncomingCallScreen() {
@@ -11,13 +12,39 @@ export default function IncomingCallScreen() {
     callType: 'audio' | 'video';
     callerName: string;
   }>();
+  const { subscribe } = useSocket();
+  const [accepting, setAccepting] = useState(false);
+
+  // Auto-close if caller cancels / hangs up while ringing
+  useEffect(() => {
+    const unsub = subscribe((ev) => {
+      if (ev.callId && ev.callId === callId) {
+        if (ev.type === 'call:ended' || ev.type === 'call:rejected') {
+          router.back();
+        }
+      }
+    });
+    return unsub;
+  }, [subscribe, callId]);
 
   const handleAccept = async () => {
+    if (accepting) return;
+    setAccepting(true);
     try {
-      await apiRequest('POST', `/api/calls/${callId}/accept`, {});
+      const res = await apiRequest<{
+        callId: string;
+        callType: 'audio' | 'video';
+        livekit: { configured: boolean; token: string | null; url: string | null };
+      }>('POST', `/api/calls/${callId}/accept`, {});
+
       router.replace({
         pathname: callType === 'video' ? '/call/video' : '/call/audio',
-        params: { callId, peerName: callerName },
+        params: {
+          callId,
+          peerName: callerName,
+          serverUrl: res.livekit?.url ?? '',
+          token: res.livekit?.token ?? '',
+        },
       });
     } catch {
       router.back();
@@ -44,9 +71,19 @@ export default function IncomingCallScreen() {
           <Ionicons name="call" size={30} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
           <Text style={styles.btnLabel}>Decline</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[styles.btn, { backgroundColor: '#1A8F5E' }]} onPress={handleAccept}>
-          <Ionicons name={callType === 'video' ? 'videocam' : 'call'} size={30} color="#FFFFFF" />
-          <Text style={styles.btnLabel}>Accept</Text>
+        <TouchableOpacity
+          style={[styles.btn, { backgroundColor: '#1A8F5E' }]}
+          onPress={handleAccept}
+          disabled={accepting}
+        >
+          {accepting ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <>
+              <Ionicons name={callType === 'video' ? 'videocam' : 'call'} size={30} color="#FFFFFF" />
+              <Text style={styles.btnLabel}>Accept</Text>
+            </>
+          )}
         </TouchableOpacity>
       </View>
     </SafeAreaView>
