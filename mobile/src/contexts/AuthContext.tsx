@@ -1,8 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiRequest } from '../lib/api';
 import { clearToken, getToken, saveToken } from '../lib/storage';
 import { registerForPushNotificationsAsync } from '../lib/notifications';
 import { UserProfile } from '../types';
+
+const CACHED_USER_KEY = 'mitrachat_cached_user';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -40,6 +43,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = useCallback(async () => {
     const stored = await getToken();
     if (!stored) {
+      await AsyncStorage.removeItem(CACHED_USER_KEY).catch(() => {});
       setUser(null);
       setToken(null);
       return;
@@ -48,15 +52,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await apiRequest<{ user: UserProfile }>('GET', '/api/auth/me');
       setUser(res.user);
       setToken(stored);
-    } catch {
-      await clearToken();
-      setUser(null);
-      setToken(null);
+      await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(res.user)).catch(() => {});
+    } catch (err: any) {
+      // Only log out on explicit 401/403; keep cached session alive if server is waking up/offline
+      if (err?.status === 401 || err?.status === 403) {
+        await clearToken();
+        await AsyncStorage.removeItem(CACHED_USER_KEY).catch(() => {});
+        setUser(null);
+        setToken(null);
+      }
     }
   }, []);
 
   useEffect(() => {
-    refreshUser().finally(() => setLoading(false));
+    (async () => {
+      const [stored, cachedRaw] = await Promise.all([
+        getToken(),
+        AsyncStorage.getItem(CACHED_USER_KEY).catch(() => null),
+      ]);
+      if (stored && cachedRaw) {
+        try {
+          setToken(stored);
+          setUser(JSON.parse(cachedRaw) as UserProfile);
+          setLoading(false); // Open app INSTANTLY (0.2s) instead of waiting for Render wake-up!
+          refreshUser().catch(() => {});
+          return;
+        } catch {
+          // fall through to normal refresh
+        }
+      }
+      await refreshUser();
+      setLoading(false);
+    })();
   }, [refreshUser]);
 
   const login = async (email: string, password: string): Promise<UserProfile> => {
@@ -67,6 +94,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       { auth: false }
     );
     await saveToken(res.accessToken);
+    await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(res.user)).catch(() => {});
     setToken(res.accessToken);
     setUser(res.user);
     registerForPushNotificationsAsync().catch(() => {});
@@ -98,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (res.accessToken && res.user) {
       await saveToken(res.accessToken);
+      await AsyncStorage.setItem(CACHED_USER_KEY, JSON.stringify(res.user)).catch(() => {});
       setToken(res.accessToken);
       setUser(res.user);
       registerForPushNotificationsAsync().catch(() => {});
@@ -113,6 +142,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Ignore network errors on logout
     }
     await clearToken();
+    await AsyncStorage.removeItem(CACHED_USER_KEY).catch(() => {});
     setToken(null);
     setUser(null);
   };
