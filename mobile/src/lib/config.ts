@@ -10,6 +10,12 @@ export const DEFAULT_API_URL =
     ? 'https://mitrachat-server.onrender.com'
     : 'https://mitrachat-server.onrender.com';
 
+export const GOOGLE_ANDROID_CLIENT_ID =
+  '698883281261-h5r940bnr7gprkfcv2dftse52telu210.apps.googleusercontent.com';
+
+export const GOOGLE_WEB_CLIENT_ID =
+  '698883281261-enqr9drlbq17q4e1hj7h8stretea489i.apps.googleusercontent.com';
+
 let cachedApiUrl: string | null = null;
 
 export async function getApiBaseUrl(): Promise<string> {

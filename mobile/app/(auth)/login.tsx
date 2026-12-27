@@ -17,9 +17,10 @@ import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { ApiError } from '../../src/lib/api';
 import { getApiBaseUrl, setApiBaseUrl } from '../../src/lib/config';
+import { promptGoogleIdToken } from '../../src/lib/googleAuth';
 
 export default function LoginScreen() {
-  const { login } = useAuth();
+  const { login, loginWithGoogle } = useAuth();
   const { colors } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -52,6 +53,24 @@ export default function LoginScreen() {
         return;
       }
       setErrorMsg(err instanceof Error ? err.message : 'Unable to sign in.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      const idToken = await promptGoogleIdToken();
+      const result = await loginWithGoogle({ idToken, requestAccess: true });
+      if (result.user) {
+        router.replace('/(tabs)/chats');
+      } else {
+        setErrorMsg(result.message || 'Google sign-up request submitted. Ask admin to approve it.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Google Sign-In failed.');
     } finally {
       setLoading(false);
     }
@@ -121,11 +140,8 @@ export default function LoginScreen() {
             styles.googleBtn,
             { backgroundColor: colors.surface, borderColor: colors.border },
           ]}
-          onPress={() =>
-            setErrorMsg(
-              'Google Sign-In backend is live (/api/auth/google). Add your GOOGLE_CLIENT_ID on Render & rebuild APK with Google OAuth to activate the native Google popup.'
-            )
-          }
+          onPress={handleGoogleSignIn}
+          disabled={loading}
         >
           <Ionicons name="logo-google" size={18} color={colors.text} />
           <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>

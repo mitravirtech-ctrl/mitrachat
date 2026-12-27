@@ -9,6 +9,11 @@ interface AuthContextValue {
   token: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<UserProfile>;
+  loginWithGoogle: (params: {
+    idToken: string;
+    inviteCode?: string;
+    requestAccess?: boolean;
+  }) => Promise<{ user?: UserProfile; message?: string; pending?: boolean }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -18,6 +23,9 @@ const AuthContext = createContext<AuthContextValue>({
   token: null,
   loading: true,
   login: async () => {
+    throw new Error('AuthProvider missing');
+  },
+  loginWithGoogle: async () => {
     throw new Error('AuthProvider missing');
   },
   logout: async () => {},
@@ -65,6 +73,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
+  const loginWithGoogle = async (params: {
+    idToken: string;
+    inviteCode?: string;
+    requestAccess?: boolean;
+  }) => {
+    const res = await apiRequest<{
+      accessToken?: string;
+      user?: UserProfile;
+      message?: string;
+      accountStatus?: string;
+    }>(
+      'POST',
+      '/api/auth/google',
+      {
+        idToken: params.idToken,
+        inviteCode: params.inviteCode,
+        requestAccess: params.requestAccess,
+        deviceName: 'MitraChat Android',
+        platform: 'android',
+      },
+      { auth: false }
+    );
+
+    if (res.accessToken && res.user) {
+      await saveToken(res.accessToken);
+      setToken(res.accessToken);
+      setUser(res.user);
+      registerForPushNotificationsAsync().catch(() => {});
+      return { user: res.user };
+    }
+    return { pending: true, message: res.message || 'Request submitted for admin approval.' };
+  };
+
   const logout = async () => {
     try {
       await apiRequest('POST', '/api/auth/logout');
@@ -77,7 +118,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, token, loading, login, loginWithGoogle, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );
