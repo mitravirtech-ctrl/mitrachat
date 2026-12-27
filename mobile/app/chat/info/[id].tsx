@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, FlatList, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { Avatar } from '../../../src/components/Avatar';
 import { useAuth } from '../../../src/contexts/AuthContext';
 import { useTheme } from '../../../src/contexts/ThemeContext';
@@ -32,17 +33,47 @@ export default function ChatInfoScreen() {
   };
 
   const pickWallpaperPhoto = async () => {
+    setWpMsg('');
     setPickerActive(true);
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to set a chat wallpaper.');
+      if (!perm.granted) {
+        const msg = 'Allow photo access to set a chat wallpaper.';
+        setWpMsg(msg);
+        Alert.alert('Permission needed', msg);
+        return;
+      }
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        quality: 0.7,
+        allowsEditing: false,
+        quality: 0.85,
       });
       if (res.canceled || !res.assets[0]) return;
-      await setChatWallpaper(id, { type: 'image', value: res.assets[0].uri });
-      setWpMsg('Chat wallpaper photo updated!');
+
+      // Resize & store as permanent base64 data URI so Android cache clearing never breaks the wallpaper
+      const compressed = await ImageManipulator.manipulateAsync(
+        res.assets[0].uri,
+        [{ resize: { width: 720 } }],
+        {
+          compress: 0.65,
+          format: ImageManipulator.SaveFormat.JPEG,
+          base64: true,
+        }
+      );
+      if (!compressed.base64) {
+        throw new Error('Could not read selected photo.');
+      }
+
+      await setChatWallpaper(id, {
+        type: 'image',
+        value: `data:image/jpeg;base64,${compressed.base64}`,
+      });
+      setWpMsg('Chat wallpaper photo saved!');
+      Alert.alert('Saved', 'Chat wallpaper updated! Go back to the chat to see it.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save wallpaper photo.';
+      setWpMsg(msg);
+      Alert.alert('Error', msg);
     } finally {
       setPickerActive(false);
     }
@@ -141,7 +172,10 @@ export default function ChatInfoScreen() {
   };
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]}>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={{ paddingBottom: 40 }}
+    >
       <View style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
         <Avatar name={info?.title || 'Chat'} size={68} />
         <Text style={[styles.title, { color: colors.text }]}>{info?.title || 'Direct Chat'}</Text>
@@ -288,35 +322,31 @@ export default function ChatInfoScreen() {
       </View>
 
       <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>MEMBERS</Text>
-      <FlatList
-        data={members}
-        keyExtractor={(m) => m.id}
-        renderItem={({ item }) => (
-          <View style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
-            <Avatar name={item.displayName} uri={item.avatarUrl} size={42} online={item.isOnline} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
-                {item.displayName} {item.id === user?.id ? '(You)' : ''}
-              </Text>
-              <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-                @{item.uniqueHandle} · {item.role}
-              </Text>
-            </View>
-            {item.id !== user?.id ? (
-              <TouchableOpacity onPress={() => blockUser(item.id, item.displayName)}>
-                <Ionicons name="ban-outline" size={20} color={colors.danger} />
-              </TouchableOpacity>
-            ) : null}
+      {members.map((item) => (
+        <View key={item.id} style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+          <Avatar name={item.displayName} uri={item.avatarUrl} size={42} online={item.isOnline} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
+              {item.displayName} {item.id === user?.id ? '(You)' : ''}
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+              @{item.uniqueHandle} · {item.role}
+            </Text>
           </View>
-        )}
-      />
+          {item.id !== user?.id ? (
+            <TouchableOpacity onPress={() => blockUser(item.id, item.displayName)}>
+              <Ionicons name="ban-outline" size={20} color={colors.danger} />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ))}
 
       {info?.type === 'group' ? (
         <TouchableOpacity style={[styles.leaveBtn, { backgroundColor: colors.danger }]} onPress={leaveGroup}>
           <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Leave Group</Text>
         </TouchableOpacity>
       ) : null}
-    </View>
+    </ScrollView>
   );
 }
 
