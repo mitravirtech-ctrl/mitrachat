@@ -6,7 +6,9 @@ const API_URL_KEY = 'mitrachat_api_url';
 // Default backend URL. Users can override this directly in the app (Login -> Server Settings).
 // On web/localhost use http://localhost:4000; on Android emulator use http://10.0.2.2:4000.
 export const DEFAULT_API_URL =
-  Platform.OS === 'web' ? 'http://localhost:4500' : 'http://10.0.2.2:4500';
+  Platform.OS === 'web'
+    ? 'https://mitrachat-server.onrender.com'
+    : 'https://mitrachat-server.onrender.com';
 
 let cachedApiUrl: string | null = null;
 
