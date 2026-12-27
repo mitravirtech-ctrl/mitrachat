@@ -1,13 +1,45 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { query } from '../db/pool';
-import { buildObjectKey, createPresignedDownloadUrl, createPresignedUploadUrl } from '../lib/storage';
+import { buildObjectKey, createPresignedDownloadUrl, createPresignedUploadUrl, uploadBuffer } from '../lib/storage';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive } from '../middleware/auth';
 import { asyncHandler, HttpError } from '../middleware/error';
 
 const router = Router();
 router.use(authenticate, requireActive);
+
+// POST /api/statuses/photo (direct base64 upload — 100% reliable on Android APKs)
+router.post(
+  '/photo',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      base64: z.string().min(16).max(12_000_000),
+      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
+      fileName: z.string().trim().min(1).max(160).default('status.jpg'),
+      body: z.string().max(500).default(''),
+    });
+    const { base64, contentType, fileName, body } = schema.parse(req.body);
+    const cleaned = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length === 0) {
+      throw new HttpError(400, 'Invalid image data.', 'INVALID_IMAGE');
+    }
+
+    const objectKey = buildObjectKey('messages', `status-${req.user!.id}`, fileName);
+    await uploadBuffer({ objectKey, contentType, body: buffer });
+
+    const result = await query(
+      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, expires_at)
+       VALUES ($1, 'image', $2, '#000000', $3, NOW() + INTERVAL '24 hours')
+       RETURNING id, status_type, body, bg_color, expires_at, created_at`,
+      [req.user!.id, body.trim(), objectKey]
+    );
+
+    const mediaUrl = await createPresignedDownloadUrl({ objectKey }).catch(() => null);
+    res.status(201).json({ status: { ...result.rows[0], mediaUrl } });
+  })
+);
 
 // POST /api/statuses/upload-url
 router.post(

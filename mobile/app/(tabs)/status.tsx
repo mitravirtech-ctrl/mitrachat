@@ -15,10 +15,12 @@ import {
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { Avatar } from '../../src/components/Avatar';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
-import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
+import { useAppLock } from '../../src/contexts/AppLockContext';
+import { apiRequest } from '../../src/lib/api';
 
 interface StatusItem {
   id: string;
@@ -48,6 +50,7 @@ function timeAgo(iso: string) {
 export default function StatusScreen() {
   const { user } = useAuth();
   const { colors } = useTheme();
+  const { setPickerActive } = useAppLock();
   const [myStatuses, setMyStatuses] = useState<StatusItem[]>([]);
   const [recentStatuses, setRecentStatuses] = useState<StatusItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -99,34 +102,50 @@ export default function StatusScreen() {
   };
 
   const postPhotoStatus = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to post a photo status.');
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.8,
-    });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    setUploading(true);
+    setPickerActive(true);
     try {
-      const contentType = asset.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
-      const signed = await apiRequest<{ uploadUrl: string; objectKey: string }>(
-        'POST',
-        '/api/statuses/upload-url',
-        { fileName: asset.fileName || 'status.jpg', contentType }
-      );
-      await uploadFileToPresignedUrl(signed.uploadUrl, asset.uri, contentType);
-      await apiRequest('POST', '/api/statuses', {
-        statusType: 'image',
-        body: '',
-        mediaObjectKey: signed.objectKey,
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission needed', 'Allow photo access to post a photo status.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.85,
       });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      setUploading(true);
+
+      // Resize to 960px JPEG (~80-150 KB) for crisp, fast, 100% reliable upload on Android
+      const compressed = await ImageManipulator.manipulateAsync(
+        asset.uri,
+        [{ resize: { width: 960 } }],
+        {
+          compress: 0.72,
+          format: ImageManipulator.SaveFormat.JPEG,
+          base64: true,
+        }
+      );
+      if (!compressed.base64) {
+        throw new Error('Could not process selected photo.');
+      }
+
+      await apiRequest('POST', '/api/statuses/photo', {
+        base64: compressed.base64,
+        contentType: 'image/jpeg',
+        fileName: (asset.fileName || 'status.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+        body: '',
+      });
+
       await loadStatuses();
+      Alert.alert('Status Posted', 'Your photo status is now live for 24 hours!');
     } catch (err) {
       Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not post photo status.');
     } finally {
       setUploading(false);
+      setPickerActive(false);
     }
   };
 
