@@ -1,0 +1,141 @@
+import React, { useEffect, useState } from 'react';
+import { Alert, FlatList, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { Avatar } from '../../../src/components/Avatar';
+import { useAuth } from '../../../src/contexts/AuthContext';
+import { useTheme } from '../../../src/contexts/ThemeContext';
+import { apiRequest } from '../../../src/lib/api';
+
+export default function ChatInfoScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const { user } = useAuth();
+  const { colors } = useTheme();
+  const [info, setInfo] = useState<any>(null);
+  const [members, setMembers] = useState<any[]>([]);
+  const [isLocked, setIsLocked] = useState(false);
+
+  useEffect(() => {
+    apiRequest('GET', `/api/conversations/${id}`)
+      .then((res) => {
+        setInfo(res.conversation);
+        setMembers(res.members);
+        setIsLocked(Boolean(res.conversation?.is_locked));
+      })
+      .catch(() => {});
+  }, [id]);
+
+  const toggleChatLock = async (next: boolean) => {
+    setIsLocked(next);
+    try {
+      await apiRequest('POST', `/api/conversations/${id}/lock`, { locked: next });
+      Alert.alert(
+        next ? 'Chat Locked & Hidden' : 'Chat Unlocked',
+        next
+          ? 'This chat is now hidden inside Locked Chats.'
+          : 'This chat is back in your main Chats list.'
+      );
+    } catch (err) {
+      setIsLocked(!next);
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to update chat lock.');
+    }
+  };
+
+  const blockUser = async (targetId: string, name: string) => {
+    Alert.alert('Block user', `Block ${name}? They will no longer be able to message or call you.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Block',
+        style: 'destructive',
+        onPress: async () => {
+          await apiRequest('POST', '/api/users/blocked', { blockedUserId: targetId });
+          Alert.alert('Blocked', `${name} has been blocked.`);
+        },
+      },
+    ]);
+  };
+
+  const leaveGroup = async () => {
+    await apiRequest('DELETE', `/api/conversations/${id}/members/${user?.id}`);
+    router.replace('/(tabs)/chats');
+  };
+
+  return (
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <View style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+        <Avatar name={info?.title || 'Chat'} size={68} />
+        <Text style={[styles.title, { color: colors.text }]}>{info?.title || 'Direct Chat'}</Text>
+        <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
+          {info?.type === 'group' ? `${members.length} members` : 'Private 1:1 conversation'}
+        </Text>
+      </View>
+
+      <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <Ionicons name={isLocked ? 'lock-closed' : 'lock-open-outline'} size={22} color={colors.primary} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Lock / Hide Chat</Text>
+          <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+            Keep this chat hidden inside Locked Chats
+          </Text>
+        </View>
+        <Switch value={isLocked} onValueChange={toggleChatLock} trackColor={{ true: colors.primary }} />
+      </View>
+
+      <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>MEMBERS</Text>
+      <FlatList
+        data={members}
+        keyExtractor={(m) => m.id}
+        renderItem={({ item }) => (
+          <View style={[styles.row, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+            <Avatar name={item.displayName} uri={item.avatarUrl} size={42} online={item.isOnline} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
+                {item.displayName} {item.id === user?.id ? '(You)' : ''}
+              </Text>
+              <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+                @{item.uniqueHandle} · {item.role}
+              </Text>
+            </View>
+            {item.id !== user?.id ? (
+              <TouchableOpacity onPress={() => blockUser(item.id, item.displayName)}>
+                <Ionicons name="ban-outline" size={20} color={colors.danger} />
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        )}
+      />
+
+      {info?.type === 'group' ? (
+        <TouchableOpacity style={[styles.leaveBtn, { backgroundColor: colors.danger }]} onPress={leaveGroup}>
+          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Leave Group</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  header: { alignItems: 'center', paddingVertical: 24, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  title: { fontSize: 22, fontWeight: '800', marginTop: 4 },
+  sectionTitle: { fontSize: 12, fontWeight: '700', paddingHorizontal: 16, paddingTop: 18, paddingBottom: 8 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  leaveBtn: { margin: 16, paddingVertical: 14, borderRadius: 12, alignItems: 'center' },
+  lockCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginHorizontal: 14,
+    marginTop: 14,
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+});

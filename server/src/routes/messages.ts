@@ -1,0 +1,508 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { query, withTransaction } from '../db/pool';
+import { sendMessageSchema } from '../lib/validation';
+import { createPresignedDownloadUrl } from '../lib/storage';
+import { sendPushToUsers } from '../lib/push';
+import { isStorageConfigured } from '../config/env';
+import { authenticate, requireActive, isConversationMember } from '../middleware/auth';
+import { asyncHandler, HttpError } from '../middleware/error';
+import { emitToUsers } from '../ws/server';
+
+const router = Router();
+router.use(authenticate, requireActive);
+
+async function enrichMessages(rows: Record<string, unknown>[], viewerId: string) {
+  if (rows.length === 0) return [];
+  const messageIds = rows.map((r) => String(r.id));
+
+  const [attachmentsRes, reactionsRes, receiptsRes] = await Promise.all([
+    query<{
+      id: string;
+      message_id: string;
+      object_key: string;
+      file_name: string;
+      mime_type: string;
+      file_size_bytes: string;
+      duration_ms: number | null;
+      width: number | null;
+      height: number | null;
+    }>(
+      `SELECT id, message_id, object_key, file_name, mime_type, file_size_bytes, duration_ms, width, height
+       FROM message_attachments WHERE message_id = ANY($1::uuid[])`,
+      [messageIds]
+    ),
+    query<{ message_id: string; user_id: string; emoji: string }>(
+      `SELECT message_id, user_id, emoji FROM message_reactions WHERE message_id = ANY($1::uuid[])`,
+      [messageIds]
+    ),
+    query<{ message_id: string; user_id: string; status: string }>(
+      `SELECT message_id, user_id, status FROM message_receipts WHERE message_id = ANY($1::uuid[])`,
+      [messageIds]
+    ),
+  ]);
+
+  const attMap = new Map<string, Record<string, unknown>[]>();
+  for (const a of attachmentsRes.rows) {
+    const url = isStorageConfigured
+      ? await createPresignedDownloadUrl({ objectKey: a.object_key, fileName: a.file_name }).catch(() => null)
+      : null;
+    const list = attMap.get(a.message_id) ?? [];
+    list.push({
+      id: a.id,
+      objectKey: a.object_key,
+      fileName: a.file_name,
+      mimeType: a.mime_type,
+      fileSizeBytes: Number(a.file_size_bytes),
+      durationMs: a.duration_ms,
+      width: a.width,
+      height: a.height,
+      url,
+    });
+    attMap.set(a.message_id, list);
+  }
+
+  const reactMap = new Map<string, Array<{ emoji: string; count: number; reactedByMe: boolean }>>();
+  const groupedTemp = new Map<string, Map<string, { count: number; me: boolean }>>();
+  for (const rx of reactionsRes.rows) {
+    if (!groupedTemp.has(rx.message_id)) groupedTemp.set(rx.message_id, new Map());
+    const inner = groupedTemp.get(rx.message_id)!;
+    const entry = inner.get(rx.emoji) ?? { count: 0, me: false };
+    entry.count += 1;
+    if (rx.user_id === viewerId) entry.me = true;
+    inner.set(rx.emoji, entry);
+  }
+  for (const [mId, inner] of groupedTemp.entries()) {
+    reactMap.set(
+      mId,
+      Array.from(inner.entries()).map(([emoji, info]) => ({ emoji, count: info.count, reactedByMe: info.me }))
+    );
+  }
+
+  const statusMap = new Map<string, 'sent' | 'delivered' | 'read'>();
+  for (const rc of receiptsRes.rows) {
+    const current = statusMap.get(rc.message_id) ?? 'sent';
+    if (rc.status === 'read') statusMap.set(rc.message_id, 'read');
+    else if (rc.status === 'delivered' && current === 'sent') statusMap.set(rc.message_id, 'delivered');
+  }
+
+  return rows.map((r) => {
+    const id = String(r.id);
+    const deleted = Boolean(r.deleted_at);
+    return {
+      id,
+      conversationId: r.conversation_id,
+      senderId: r.sender_id,
+      senderName: r.sender_name,
+      recipientId: r.recipient_id,
+      clientMessageId: r.client_message_id,
+      messageType: r.message_type,
+      body: deleted ? '' : r.body,
+      deleted,
+      replyToMessageId: r.reply_to_message_id,
+      replyPreview: r.reply_preview_body
+        ? {
+            body: r.reply_preview_deleted ? 'Deleted message' : r.reply_preview_body,
+            senderName: r.reply_preview_sender,
+          }
+        : null,
+      forwardedFromMessageId: r.forwarded_from_message_id,
+      editedAt: r.edited_at,
+      createdAt: r.created_at,
+      attachments: deleted ? [] : attMap.get(id) ?? [],
+      reactions: reactMap.get(id) ?? [],
+      status: r.sender_id === viewerId ? statusMap.get(id) ?? 'sent' : 'read',
+    };
+  });
+}
+
+// GET /api/messages/conversation/:conversationId?limit=40&before=ISO
+router.get(
+  '/conversation/:conversationId',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.conversationId;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized to access this conversation.', 'FORBIDDEN');
+    }
+
+    const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 100);
+    const before = typeof req.query.before === 'string' ? req.query.before : null;
+    const params: unknown[] = [convId, limit + 1];
+    let beforeClause = '';
+    if (before) {
+      params.push(before);
+      beforeClause = `AND m.created_at < $${params.length}::timestamptz`;
+    }
+
+    const result = await query(
+      `SELECT m.*,
+              sp.display_name AS sender_name,
+              rm.body AS reply_preview_body,
+              rm.deleted_at AS reply_preview_deleted,
+              rp.display_name AS reply_preview_sender
+       FROM messages m
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       LEFT JOIN messages rm ON rm.id = m.reply_to_message_id
+       LEFT JOIN user_profiles rp ON rp.user_id = rm.sender_id
+       WHERE m.conversation_id = $1 ${beforeClause}
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT $2`,
+      params
+    );
+
+    const hasMore = result.rows.length > limit;
+    const slice = hasMore ? result.rows.slice(0, limit) : result.rows;
+    const messages = await enrichMessages(slice.reverse(), req.user!.id);
+
+    res.json({
+      messages,
+      hasMore,
+      nextCursor: hasMore && slice.length > 0 ? slice[0].created_at : null,
+    });
+  })
+);
+
+// POST /api/messages/conversation/:conversationId
+router.post(
+  '/conversation/:conversationId',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.conversationId;
+    const data = sendMessageSchema.parse(req.body);
+
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized to send messages in this conversation.', 'FORBIDDEN');
+    }
+
+    if (data.messageType === 'text' && !data.body.trim()) {
+      throw new HttpError(400, 'Message body cannot be empty.', 'EMPTY_MESSAGE');
+    }
+
+    // Fetch members & check direct blocks
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    const allMemberIds = membersRes.rows.map((r) => r.user_id);
+    const otherMemberIds = allMemberIds.filter((id) => id !== req.user!.id);
+
+    const convTypeRes = await query<{ type: string }>('SELECT type FROM conversations WHERE id = $1', [convId]);
+    const isDirect = convTypeRes.rows[0]?.type === 'direct';
+    const recipientId = isDirect && otherMemberIds.length === 1 ? otherMemberIds[0] : null;
+
+    if (isDirect && recipientId) {
+      const blocked = await query(
+        `SELECT 1 FROM blocked_users
+         WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)`,
+        [req.user!.id, recipientId]
+      );
+      if (blocked.rows.length > 0) {
+        throw new HttpError(403, 'Messaging is unavailable because a user is blocked.', 'BLOCKED');
+      }
+    }
+
+    const insertedId = await withTransaction(async (client) => {
+      if (data.clientMessageId) {
+        const dup = await client.query<{ id: string }>(
+          `SELECT id FROM messages WHERE sender_id = $1 AND client_message_id = $2`,
+          [req.user!.id, data.clientMessageId]
+        );
+        if (dup.rows.length > 0) return dup.rows[0].id;
+      }
+
+      const msgRes = await client.query<{ id: string }>(
+        `INSERT INTO messages (conversation_id, sender_id, recipient_id, client_message_id, message_type, body, reply_to_message_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [
+          convId,
+          req.user!.id,
+          recipientId,
+          data.clientMessageId ?? null,
+          data.messageType,
+          data.body,
+          data.replyToMessageId ?? null,
+        ]
+      );
+      const messageId = msgRes.rows[0].id;
+
+      if (data.attachment) {
+        await client.query(
+          `INSERT INTO message_attachments
+             (message_id, conversation_id, sender_id, object_key, file_name, mime_type, file_size_bytes, duration_ms, width, height)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            messageId,
+            convId,
+            req.user!.id,
+            data.attachment.objectKey,
+            data.attachment.fileName,
+            data.attachment.mimeType,
+            data.attachment.fileSizeBytes,
+            data.attachment.durationMs ?? null,
+            data.attachment.width ?? null,
+            data.attachment.height ?? null,
+          ]
+        );
+      }
+
+      for (const targetId of otherMemberIds) {
+        await client.query(
+          `INSERT INTO message_receipts (message_id, user_id, status)
+           VALUES ($1, $2, 'sent')
+           ON CONFLICT DO NOTHING`,
+          [messageId, targetId]
+        );
+      }
+
+      await client.query(
+        `UPDATE conversations
+         SET last_message_id = $1, last_message_at = NOW(), updated_at = NOW()
+         WHERE id = $2`,
+        [messageId, convId]
+      );
+
+      await client.query(
+        `UPDATE conversation_members SET last_read_at = NOW(), last_read_message_id = $3
+         WHERE conversation_id = $1 AND user_id = $2`,
+        [convId, req.user!.id, messageId]
+      );
+
+      return messageId;
+    });
+
+    const msgRow = await query(
+      `SELECT m.*, sp.display_name AS sender_name,
+              rm.body AS reply_preview_body, rm.deleted_at AS reply_preview_deleted,
+              rp.display_name AS reply_preview_sender
+       FROM messages m
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       LEFT JOIN messages rm ON rm.id = m.reply_to_message_id
+       LEFT JOIN user_profiles rp ON rp.user_id = rm.sender_id
+       WHERE m.id = $1`,
+      [insertedId]
+    );
+    const [message] = await enrichMessages(msgRow.rows, req.user!.id);
+
+    // Emit live event via WebSocket to all conversation members
+    emitToUsers(allMemberIds, {
+      type: 'message:new',
+      conversationId: convId,
+      message,
+    });
+
+    // Send push notifications to other members (best-effort)
+    const preview =
+      data.messageType === 'text'
+        ? data.body.slice(0, 100)
+        : data.messageType === 'voice'
+        ? 'Voice message'
+        : `Sent a ${data.messageType}`;
+    sendPushToUsers({
+      userIds: otherMemberIds,
+      title: req.user!.displayName,
+      body: preview,
+      data: { type: 'message', conversationId: convId, messageId: insertedId },
+    }).catch(() => {});
+
+    res.status(201).json({ message });
+  })
+);
+
+// PATCH /api/messages/:id (edit own message)
+router.patch(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({ body: z.string().trim().min(1).max(10000) });
+    const { body } = schema.parse(req.body);
+
+    const updated = await query<{ id: string; conversation_id: string; edited_at: Date }>(
+      `UPDATE messages
+       SET body = $1, edited_at = NOW()
+       WHERE id = $2 AND sender_id = $3 AND deleted_at IS NULL
+       RETURNING id, conversation_id, edited_at`,
+      [body, req.params.id, req.user!.id]
+    );
+    if (updated.rows.length === 0) {
+      throw new HttpError(404, 'Message not found or not editable.', 'NOT_FOUND');
+    }
+
+    const row = updated.rows[0];
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [row.conversation_id]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      {
+        type: 'message:edited',
+        conversationId: row.conversation_id,
+        messageId: row.id,
+        body,
+        editedAt: row.edited_at,
+      }
+    );
+
+    res.json({ id: row.id, body, editedAt: row.edited_at });
+  })
+);
+
+// DELETE /api/messages/:id (soft delete own message)
+router.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const deleted = await query<{ id: string; conversation_id: string }>(
+      `UPDATE messages
+       SET deleted_at = NOW(), body = ''
+       WHERE id = $1 AND sender_id = $2
+       RETURNING id, conversation_id`,
+      [req.params.id, req.user!.id]
+    );
+    if (deleted.rows.length === 0) {
+      throw new HttpError(404, 'Message not found or not owned by you.', 'NOT_FOUND');
+    }
+    const row = deleted.rows[0];
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [row.conversation_id]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      {
+        type: 'message:deleted',
+        conversationId: row.conversation_id,
+        messageId: row.id,
+      }
+    );
+    res.json({ id: row.id, deleted: true });
+  })
+);
+
+// POST /api/messages/:id/reactions (toggle reaction emoji)
+router.post(
+  '/:id/reactions',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({ emoji: z.string().trim().min(1).max(16) });
+    const { emoji } = schema.parse(req.body);
+
+    const msgRes = await query<{ conversation_id: string }>(
+      'SELECT conversation_id FROM messages WHERE id = $1 AND deleted_at IS NULL',
+      [req.params.id]
+    );
+    if (msgRes.rows.length === 0) {
+      throw new HttpError(404, 'Message not found.', 'NOT_FOUND');
+    }
+    const convId = msgRes.rows[0].conversation_id;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+
+    const exists = await query(
+      `SELECT 1 FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3`,
+      [req.params.id, req.user!.id, emoji]
+    );
+
+    let action: 'added' | 'removed' = 'added';
+    if (exists.rows.length > 0) {
+      await query(
+        `DELETE FROM message_reactions WHERE message_id = $1 AND user_id = $2 AND emoji = $3`,
+        [req.params.id, req.user!.id, emoji]
+      );
+      action = 'removed';
+    } else {
+      await query(
+        `INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ($1, $2, $3)`,
+        [req.params.id, req.user!.id, emoji]
+      );
+    }
+
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      {
+        type: 'message:reaction',
+        conversationId: convId,
+        messageId: req.params.id,
+        userId: req.user!.id,
+        emoji,
+        action,
+      }
+    );
+
+    res.json({ messageId: req.params.id, emoji, action });
+  })
+);
+
+// POST /api/messages/:id/forward
+router.post(
+  '/:id/forward',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({ targetConversationId: z.string().uuid() });
+    const { targetConversationId } = schema.parse(req.body);
+
+    const origRes = await query<{
+      conversation_id: string;
+      message_type: string;
+      body: string;
+    }>(`SELECT conversation_id, message_type, body FROM messages WHERE id = $1 AND deleted_at IS NULL`, [
+      req.params.id,
+    ]);
+    if (origRes.rows.length === 0) {
+      throw new HttpError(404, 'Message not found.', 'NOT_FOUND');
+    }
+    const orig = origRes.rows[0];
+    if (
+      !(await isConversationMember(orig.conversation_id, req.user!.id)) ||
+      !(await isConversationMember(targetConversationId, req.user!.id))
+    ) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+
+    const newId = await withTransaction(async (client) => {
+      const m = await client.query<{ id: string }>(
+        `INSERT INTO messages (conversation_id, sender_id, message_type, body, forwarded_from_message_id)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id`,
+        [targetConversationId, req.user!.id, orig.message_type, orig.body, req.params.id]
+      );
+      await client.query(
+        `UPDATE conversations SET last_message_id = $1, last_message_at = NOW(), updated_at = NOW() WHERE id = $2`,
+        [m.rows[0].id, targetConversationId]
+      );
+      return m.rows[0].id;
+    });
+
+    res.status(201).json({ messageId: newId, targetConversationId });
+  })
+);
+
+// GET /api/messages/search?q=
+router.get(
+  '/search',
+  asyncHandler(async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 2) {
+      res.json({ results: [] });
+      return;
+    }
+
+    const result = await query(
+      `SELECT m.id, m.conversation_id, m.body, m.message_type, m.created_at,
+              sp.display_name AS sender_name,
+              c.type AS conversation_type, c.title AS conversation_title
+       FROM messages m
+       JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = $1 AND cm.left_at IS NULL
+       JOIN conversations c ON c.id = m.conversation_id
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       WHERE m.deleted_at IS NULL AND m.body ILIKE $2
+       ORDER BY m.created_at DESC
+       LIMIT 30`,
+      [req.user!.id, `%${q}%`]
+    );
+    res.json({ results: result.rows });
+  })
+);
+
+export default router;

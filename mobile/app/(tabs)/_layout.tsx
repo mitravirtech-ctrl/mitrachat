@@ -1,0 +1,127 @@
+import React from 'react';
+import { StyleSheet, View } from 'react-native';
+import { Tabs } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { useTheme } from '../../src/contexts/ThemeContext';
+
+function TabIcon({
+  name,
+  focusedName,
+  color,
+  focused,
+  pillColor,
+}: {
+  name: any;
+  focusedName: any;
+  color: string;
+  focused: boolean;
+  pillColor: string;
+}) {
+  return (
+    <View style={[styles.pill, focused && { backgroundColor: pillColor }]}>
+      <Ionicons name={focused ? focusedName : name} size={22} color={color} />
+    </View>
+  );
+}
+
+export default function TabsLayout() {
+  const { colors, isDark } = useTheme();
+  return (
+    <Tabs
+      screenOptions={{
+        tabBarActiveTintColor: isDark ? '#D9FDD3' : '#005C4B',
+        tabBarInactiveTintColor: colors.textSecondary,
+        tabBarLabelStyle: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+        tabBarStyle: {
+          backgroundColor: colors.surface,
+          borderTopColor: colors.border,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          height: 68,
+          paddingBottom: 10,
+          paddingTop: 6,
+        },
+        headerStyle: { backgroundColor: colors.surface },
+        headerTintColor: colors.text,
+        headerTitleStyle: { fontWeight: '800', fontSize: 22 },
+        headerShadowVisible: false,
+      }}
+    >
+      <Tabs.Screen
+        name="chats"
+        options={{
+          title: 'Chats',
+          headerTitle: 'MitraChat',
+          headerTitleStyle: {
+            fontWeight: '800',
+            fontSize: 24,
+            color: colors.primary,
+          },
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon
+              name="chatbubble-ellipses-outline"
+              focusedName="chatbubble-ellipses"
+              color={color}
+              focused={focused}
+              pillColor={colors.tabPill}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="calls"
+        options={{
+          title: 'Calls',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon
+              name="call-outline"
+              focusedName="call"
+              color={color}
+              focused={focused}
+              pillColor={colors.tabPill}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="contacts"
+        options={{
+          title: 'Contacts',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon
+              name="people-outline"
+              focusedName="people"
+              color={color}
+              focused={focused}
+              pillColor={colors.tabPill}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: 'Settings',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon
+              name="settings-outline"
+              focusedName="settings"
+              color={color}
+              focused={focused}
+              pillColor={colors.tabPill}
+            />
+          ),
+        }}
+      />
+    </Tabs>
+  );
+}
+
+const styles = StyleSheet.create({
+  pill: {
+    width: 56,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

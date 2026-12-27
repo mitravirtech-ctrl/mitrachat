@@ -1,0 +1,280 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AppState, AppStateStatus, Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as LocalAuthentication from 'expo-local-authentication';
+import * as Crypto from 'expo-crypto';
+
+const SETTINGS_KEY = 'mitrachat_applock_settings';
+const PIN_HASH_KEY = 'mitrachat_applock_pin_hash';
+const SECRET_CODE_HASH_KEY = 'mitrachat_secret_code_hash';
+
+export interface AppLockSettings {
+  enabled: boolean;
+  biometricEnabled: boolean;
+  autoLockSeconds: number; // 0 = immediately, 60 = 1m, 300 = 5m, 1800 = 30m
+  hideLockedFolder: boolean; // WhatsApp stealth: hide "Locked chats" row unless secret code is typed in search
+}
+
+const DEFAULT_SETTINGS: AppLockSettings = {
+  enabled: false,
+  biometricEnabled: true,
+  autoLockSeconds: 0,
+  hideLockedFolder: true,
+};
+
+async function secureGet(key: string): Promise<string | null> {
+  if (Platform.OS === 'web') return AsyncStorage.getItem(key);
+  return SecureStore.getItemAsync(key).catch(() => null);
+}
+
+async function secureSet(key: string, val: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    await AsyncStorage.setItem(key, val);
+    return;
+  }
+  await SecureStore.setItemAsync(key, val);
+}
+
+async function secureDel(key: string): Promise<void> {
+  if (Platform.OS === 'web') {
+    await AsyncStorage.removeItem(key);
+    return;
+  }
+  await SecureStore.deleteItemAsync(key).catch(() => {});
+}
+
+async function hashPin(pin: string): Promise<string> {
+  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `mitrachat-pin-v1:${pin}`);
+}
+
+async function hashSecretCode(code: string): Promise<string> {
+  return Crypto.digestStringAsync(
+    Crypto.CryptoDigestAlgorithm.SHA256,
+    `mitrachat-secret-v1:${code.trim().toLowerCase()}`
+  );
+}
+
+interface AppLockContextValue {
+  settings: AppLockSettings;
+  hasPin: boolean;
+  hasSecretCode: boolean;
+  biometricAvailable: boolean;
+  isLocked: boolean;
+  ready: boolean;
+  setPin: (pin: string) => Promise<void>;
+  setSecretCode: (code: string) => Promise<void>;
+  matchesSecretCode: (input: string) => Promise<boolean>;
+  verifyPin: (pin: string) => Promise<boolean>;
+  unlockWithPin: (pin: string) => Promise<boolean>;
+  unlockWithBiometrics: (promptMessage?: string) => Promise<boolean>;
+  authenticateForSensitiveAction: (reason?: string) => Promise<boolean>;
+  updateSettings: (patch: Partial<AppLockSettings>) => Promise<void>;
+  disableAppLock: () => Promise<void>;
+  lockNow: () => void;
+}
+
+const AppLockContext = createContext<AppLockContextValue>({
+  settings: DEFAULT_SETTINGS,
+  hasPin: false,
+  hasSecretCode: false,
+  biometricAvailable: false,
+  isLocked: false,
+  ready: false,
+  setPin: async () => {},
+  setSecretCode: async () => {},
+  matchesSecretCode: async () => false,
+  verifyPin: async () => false,
+  unlockWithPin: async () => false,
+  unlockWithBiometrics: async () => false,
+  authenticateForSensitiveAction: async () => true,
+  updateSettings: async () => {},
+  disableAppLock: async () => {},
+  lockNow: () => {},
+});
+
+export function AppLockProvider({ children }: { children: React.ReactNode }) {
+  const [settings, setSettings] = useState<AppLockSettings>(DEFAULT_SETTINGS);
+  const [pinHash, setPinHash] = useState<string | null>(null);
+  const [secretCodeHash, setSecretCodeHash] = useState<string | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [isLocked, setIsLocked] = useState(false);
+  const [ready, setReady] = useState(false);
+  const backgroundedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const [rawSettings, storedHash, storedSecret, hasHw, enrolled] = await Promise.all([
+          AsyncStorage.getItem(SETTINGS_KEY),
+          secureGet(PIN_HASH_KEY),
+          secureGet(SECRET_CODE_HASH_KEY),
+          Platform.OS === 'web' ? Promise.resolve(false) : LocalAuthentication.hasHardwareAsync().catch(() => false),
+          Platform.OS === 'web' ? Promise.resolve(false) : LocalAuthentication.isEnrolledAsync().catch(() => false),
+        ]);
+
+        const parsed: AppLockSettings = rawSettings
+          ? { ...DEFAULT_SETTINGS, ...JSON.parse(rawSettings) }
+          : DEFAULT_SETTINGS;
+
+        setSettings(parsed);
+        setPinHash(storedHash);
+        setSecretCodeHash(storedSecret);
+        setBiometricAvailable(Boolean(hasHw && enrolled));
+        if (parsed.enabled && storedHash) {
+          setIsLocked(true);
+        }
+      } finally {
+        setReady(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (!settings.enabled || !pinHash) return;
+
+      if (nextState === 'background' || nextState === 'inactive') {
+        backgroundedAtRef.current = Date.now();
+      } else if (nextState === 'active' && backgroundedAtRef.current !== null) {
+        const elapsedSec = (Date.now() - backgroundedAtRef.current) / 1000;
+        backgroundedAtRef.current = null;
+        if (elapsedSec >= settings.autoLockSeconds) {
+          setIsLocked(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [settings.enabled, settings.autoLockSeconds, pinHash]);
+
+  const setPin = useCallback(async (pin: string) => {
+    const digest = await hashPin(pin);
+    await secureSet(PIN_HASH_KEY, digest);
+    setPinHash(digest);
+    const next: AppLockSettings = { ...settings, enabled: true };
+    setSettings(next);
+    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  }, [settings]);
+
+  const setSecretCode = useCallback(async (code: string) => {
+    const cleaned = code.trim();
+    if (!cleaned) {
+      await secureDel(SECRET_CODE_HASH_KEY);
+      setSecretCodeHash(null);
+      return;
+    }
+    const digest = await hashSecretCode(cleaned);
+    await secureSet(SECRET_CODE_HASH_KEY, digest);
+    setSecretCodeHash(digest);
+  }, []);
+
+  const matchesSecretCode = useCallback(async (input: string) => {
+    const cleaned = input.trim();
+    if (!cleaned) return false;
+    if (secretCodeHash) {
+      const digest = await hashSecretCode(cleaned);
+      if (digest === secretCodeHash) return true;
+    }
+    // Fallback: if no separate secret code set, allow the App Lock PIN in the search bar
+    if (!secretCodeHash && pinHash && /^\d{4}$/.test(cleaned)) {
+      const pinDigest = await hashPin(cleaned);
+      if (pinDigest === pinHash) return true;
+    }
+    return false;
+  }, [secretCodeHash, pinHash]);
+
+  const verifyPin = useCallback(async (pin: string) => {
+    if (!pinHash) return false;
+    const digest = await hashPin(pin);
+    return digest === pinHash;
+  }, [pinHash]);
+
+  const unlockWithPin = useCallback(async (pin: string) => {
+    const ok = await verifyPin(pin);
+    if (ok) setIsLocked(false);
+    return ok;
+  }, [verifyPin]);
+
+  const unlockWithBiometrics = useCallback(async (promptMessage = 'Unlock MitraChat') => {
+    if (Platform.OS === 'web') return false;
+    try {
+      const res = await LocalAuthentication.authenticateAsync({
+        promptMessage,
+        cancelLabel: 'Use PIN',
+        disableDeviceFallback: true,
+      });
+      if (res.success) {
+        setIsLocked(false);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const authenticateForSensitiveAction = useCallback(async (reason = 'Unlock Locked Chats') => {
+    if (Platform.OS === 'web') return true;
+    try {
+      if (biometricAvailable) {
+        const res = await LocalAuthentication.authenticateAsync({
+          promptMessage: reason,
+          cancelLabel: 'Cancel',
+          disableDeviceFallback: false,
+        });
+        return res.success;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [biometricAvailable]);
+
+  const updateSettings = useCallback(async (patch: Partial<AppLockSettings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  }, [settings]);
+
+  const disableAppLock = useCallback(async () => {
+    const next: AppLockSettings = { ...DEFAULT_SETTINGS, enabled: false };
+    setSettings(next);
+    setPinHash(null);
+    setIsLocked(false);
+    await secureDel(PIN_HASH_KEY);
+    await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  }, []);
+
+  const lockNow = useCallback(() => {
+    if (settings.enabled && pinHash) setIsLocked(true);
+  }, [settings.enabled, pinHash]);
+
+  return (
+    <AppLockContext.Provider
+      value={{
+        settings,
+        hasPin: Boolean(pinHash),
+        hasSecretCode: Boolean(secretCodeHash),
+        biometricAvailable,
+        isLocked,
+        ready,
+        setPin,
+        setSecretCode,
+        matchesSecretCode,
+        verifyPin,
+        unlockWithPin,
+        unlockWithBiometrics,
+        authenticateForSensitiveAction,
+        updateSettings,
+        disableAppLock,
+        lockNow,
+      }}
+    >
+      {children}
+    </AppLockContext.Provider>
+  );
+}
+
+export function useAppLock() {
+  return useContext(AppLockContext);
+}

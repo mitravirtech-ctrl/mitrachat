@@ -1,0 +1,59 @@
+import React from 'react';
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { ThemeProvider, useTheme } from '../src/contexts/ThemeContext';
+import { AuthProvider } from '../src/contexts/AuthContext';
+import { SocketProvider } from '../src/contexts/SocketContext';
+import { AppLockProvider } from '../src/contexts/AppLockContext';
+import { AppLockGate } from '../src/components/AppLockGate';
+
+function RootStack() {
+  const { colors, isDark } = useTheme();
+  return (
+    <>
+      <StatusBar style={isDark ? 'light' : 'dark'} />
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: colors.surface },
+          headerTintColor: colors.text,
+          headerTitleStyle: { fontWeight: '700' },
+          contentStyle: { backgroundColor: colors.background },
+          headerShadowVisible: false,
+        }}
+      >
+        <Stack.Screen name="index" options={{ headerShown: false }} />
+        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="chat/[id]" options={{ headerShown: true, title: 'Chat' }} />
+        <Stack.Screen name="chat/new" options={{ headerShown: true, title: 'New Chat' }} />
+        <Stack.Screen name="chat/info/[id]" options={{ headerShown: true, title: 'Chat Info' }} />
+        <Stack.Screen name="call/audio" options={{ headerShown: false }} />
+        <Stack.Screen name="call/video" options={{ headerShown: false }} />
+        <Stack.Screen name="call/incoming" options={{ headerShown: false }} />
+        <Stack.Screen name="profile" options={{ headerShown: true, title: 'Profile' }} />
+        <Stack.Screen name="invitations" options={{ headerShown: true, title: 'Invitations' }} />
+        <Stack.Screen name="privacy" options={{ headerShown: true, title: 'Privacy & Security' }} />
+        <Stack.Screen name="app-lock" options={{ headerShown: true, title: 'App Lock' }} />
+        <Stack.Screen name="locked-chats" options={{ headerShown: true, title: 'Locked Chats' }} />
+        <Stack.Screen name="linked-devices" options={{ headerShown: true, title: 'Linked Devices' }} />
+        <Stack.Screen name="admin" options={{ headerShown: true, title: 'Admin Management' }} />
+      </Stack>
+    </>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <ThemeProvider>
+      <AppLockProvider>
+        <AuthProvider>
+          <SocketProvider>
+            <AppLockGate>
+              <RootStack />
+            </AppLockGate>
+          </SocketProvider>
+        </AuthProvider>
+      </AppLockProvider>
+    </ThemeProvider>
+  );
+}
