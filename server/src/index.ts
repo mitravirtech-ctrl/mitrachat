@@ -29,7 +29,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '15mb' }));
 app.use(apiRateLimiter);
 
 app.get('/health', async (_req, res) => {

@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { Avatar } from '../src/components/Avatar';
 import { useAuth } from '../src/contexts/AuthContext';
 import { useTheme } from '../src/contexts/ThemeContext';
@@ -21,8 +22,6 @@ import { apiRequest } from '../src/lib/api';
 
 interface PendingAvatar {
   uri: string;
-  base64: string;
-  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   fileName: string;
 }
 
@@ -38,6 +37,7 @@ export default function ProfileScreen() {
 
   // Guaranteed in-app Crop / Fit / Zoom / Rotate editor state
   const [pending, setPending] = useState<PendingAvatar | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [fitMode, setFitMode] = useState<'cover' | 'contain'>('cover');
@@ -64,22 +64,13 @@ export default function ProfileScreen() {
   };
 
   const openEditorWithAsset = (asset: ImagePicker.ImagePickerAsset) => {
-    if (!asset.base64) {
-      setStatusMsg({ text: 'Could not read image data. Please try another photo.', isError: true });
-      return;
-    }
-    const rawMime = asset.mimeType || 'image/jpeg';
-    const mimeType: 'image/jpeg' | 'image/png' | 'image/webp' =
-      rawMime === 'image/png' ? 'image/png' : rawMime === 'image/webp' ? 'image/webp' : 'image/jpeg';
-
     setZoom(1);
     setRotation(0);
     setFitMode('cover');
+    setModalError(null);
     setPending({
       uri: asset.uri,
-      base64: asset.base64,
-      mimeType,
-      fileName: asset.fileName || 'avatar.jpg',
+      fileName: (asset.fileName || 'avatar.jpg').replace(/\.[^.]+$/, '') + '.jpg',
     });
   };
 
@@ -92,16 +83,19 @@ export default function ProfileScreen() {
         setStatusMsg({ text: 'Allow photo library access to select a profile photo.', isError: true });
         return;
       }
-      // Use our own guaranteed in-app Crop/Zoom/Fit/Rotate editor (allowsEditing:false ensures base64 is always returned!)
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
         allowsEditing: false,
-        quality: 0.45,
-        base64: true,
+        quality: 0.85,
       });
       if (!result.canceled && result.assets[0]) {
         openEditorWithAsset(result.assets[0]);
       }
+    } catch (err) {
+      setStatusMsg({
+        text: err instanceof Error ? err.message : 'Unable to open gallery.',
+        isError: true,
+      });
     } finally {
       setPickerActive(false);
     }
@@ -118,12 +112,16 @@ export default function ProfileScreen() {
       }
       const result = await ImagePicker.launchCameraAsync({
         allowsEditing: false,
-        quality: 0.45,
-        base64: true,
+        quality: 0.85,
       });
       if (!result.canceled && result.assets[0]) {
         openEditorWithAsset(result.assets[0]);
       }
+    } catch (err) {
+      setStatusMsg({
+        text: err instanceof Error ? err.message : 'Unable to open camera.',
+        isError: true,
+      });
     } finally {
       setPickerActive(false);
     }
@@ -133,21 +131,45 @@ export default function ProfileScreen() {
     if (!pending) return;
     setSaving(true);
     setStatusMsg(null);
+    setModalError(null);
     try {
+      // Resize every photo to max 512px JPEG (~35-80 KB instead of 5-10 MB!) and apply rotation
+      const actions: ImageManipulator.Action[] = [];
+      if (rotation !== 0) {
+        actions.push({ rotate: rotation });
+      }
+      actions.push({ resize: { width: 512 } });
+
+      const compressed = await ImageManipulator.manipulateAsync(
+        pending.uri,
+        actions,
+        {
+          compress: 0.72,
+          format: ImageManipulator.SaveFormat.JPEG,
+          base64: true,
+        }
+      );
+
+      if (!compressed.base64) {
+        throw new Error('Could not process image. Please try another photo.');
+      }
+
       await apiRequest('POST', '/api/users/me/avatar', {
-        base64: pending.base64,
-        contentType: pending.mimeType,
+        base64: compressed.base64,
+        contentType: 'image/jpeg',
         fileName: pending.fileName,
       });
+
       await refreshUser();
       setPending(null);
+      setModalError(null);
       setStatusMsg({ text: 'Profile photo updated!' });
       Alert.alert('Updated', 'Your profile photo is now live across MitraChat!');
     } catch (err) {
-      setStatusMsg({
-        text: err instanceof Error ? err.message : 'Photo upload failed.',
-        isError: true,
-      });
+      const msg = err instanceof Error ? err.message : 'Photo upload failed.';
+      setModalError(msg);
+      setStatusMsg({ text: msg, isError: true });
+      Alert.alert('Upload Failed', msg);
     } finally {
       setSaving(false);
     }
@@ -246,6 +268,12 @@ export default function ProfileScreen() {
             </TouchableOpacity>
           </View>
 
+          {modalError ? (
+            <View style={styles.modalErrorBanner}>
+              <Text style={styles.modalErrorText}>{modalError}</Text>
+            </View>
+          ) : null}
+
           <View style={styles.previewArea}>
             <View style={styles.circleFrame}>
               {pending ? (
@@ -260,7 +288,7 @@ export default function ProfileScreen() {
                 />
               ) : null}
             </View>
-            <Text style={styles.hint}>Preview inside your circular profile frame</Text>
+            <Text style={styles.hint}>Auto-compressed to 512px for instant upload</Text>
           </View>
 
           <View style={styles.editorControls}>
@@ -308,6 +336,16 @@ const styles = StyleSheet.create({
   editor: { flex: 1, backgroundColor: '#0B141A', justifyContent: 'space-between', paddingTop: 48, paddingBottom: 30 },
   editorTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18 },
   editorTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
+  modalErrorBanner: {
+    marginHorizontal: 18,
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#7F1D1D',
+    borderWidth: 1,
+    borderColor: '#EF4444',
+  },
+  modalErrorText: { color: '#FEE2E2', fontSize: 13, fontWeight: '600', textAlign: 'center' },
   previewArea: { alignItems: 'center', gap: 18 },
   circleFrame: {
     width: 260,

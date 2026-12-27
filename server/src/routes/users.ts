@@ -82,7 +82,7 @@ router.post(
   '/me/avatar',
   asyncHandler(async (req, res) => {
     const schema = z.object({
-      base64: z.string().min(16).max(6_500_000),
+      base64: z.string().min(16).max(12_000_000),
       contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
       fileName: z.string().trim().min(1).max(120).default('avatar.jpg'),
     });
