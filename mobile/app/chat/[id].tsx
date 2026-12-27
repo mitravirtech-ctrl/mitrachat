@@ -77,6 +77,8 @@ export default function ChatRoomScreen() {
   const [selectedMsg, setSelectedMsg] = useState<ChatMessage | null>(null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [peerId, setPeerId] = useState<string | null>(null);
+  const [peerOnline, setPeerOnline] = useState(false);
+  const [peerLastSeen, setPeerLastSeen] = useState<string | null>(null);
   const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const soundRef = useRef<Audio.Sound | null>(null);
@@ -85,12 +87,15 @@ export default function ChatRoomScreen() {
 
   const loadConversationMeta = useCallback(async () => {
     try {
-      const res = await apiRequest<{ members: Array<{ id: string; displayName: string }> }>(
-        'GET',
-        `/api/conversations/${conversationId}`
-      );
+      const res = await apiRequest<{
+        members: Array<{ id: string; displayName: string; isOnline?: boolean; lastSeenAt?: string | null }>;
+      }>('GET', `/api/conversations/${conversationId}`);
       const other = res.members.find((m) => m.id !== user?.id);
-      if (other && type !== 'group') setPeerId(other.id);
+      if (other && type !== 'group') {
+        setPeerId(other.id);
+        setPeerOnline(Boolean(other.isOnline));
+        setPeerLastSeen(other.lastSeenAt ?? null);
+      }
     } catch {
       // ignore
     }
@@ -111,9 +116,51 @@ export default function ChatRoomScreen() {
     }
   }, [conversationId]);
 
+  const formatLastSeen = (iso: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const now = new Date();
+    const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return `last seen today at ${time}`;
+    const y = new Date(now);
+    y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return `last seen yesterday at ${time}`;
+    return `last seen ${d.toLocaleDateString([], { day: 'numeric', month: 'short' })} at ${time}`;
+  };
+
   useLayoutEffect(() => {
+    const subtitle = peerTyping
+      ? 'typing...'
+      : peerOnline
+      ? 'online'
+      : peerLastSeen
+      ? formatLastSeen(peerLastSeen)
+      : type === 'group'
+      ? 'tap for group info'
+      : '';
+
     navigation.setOptions({
-      title: title || 'Chat',
+      headerTitle: () => (
+        <TouchableOpacity
+          onPress={() => router.push({ pathname: '/chat/info/[id]', params: { id: conversationId } })}
+        >
+          <Text style={{ color: colors.text, fontSize: 17, fontWeight: '700' }} numberOfLines={1}>
+            {title || 'Chat'}
+          </Text>
+          {subtitle ? (
+            <Text
+              style={{
+                color: peerTyping || peerOnline ? colors.primary : colors.textMuted,
+                fontSize: 12,
+                fontWeight: peerTyping || peerOnline ? '600' : '400',
+              }}
+              numberOfLines={1}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
+        </TouchableOpacity>
+      ),
       headerRight: () => (
         <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
           {peerId ? (
@@ -146,7 +193,7 @@ export default function ChatRoomScreen() {
         </View>
       ),
     });
-  }, [navigation, title, peerId, conversationId, colors]);
+  }, [navigation, title, type, peerId, peerOnline, peerLastSeen, peerTyping, conversationId, colors]);
 
   useEffect(() => {
     loadConversationMeta();
@@ -158,6 +205,11 @@ export default function ChatRoomScreen() {
 
   useEffect(() => {
     const unsub = subscribe((ev) => {
+      if (ev.type === 'presence:update' && ev.userId && ev.userId === peerId) {
+        setPeerOnline(Boolean(ev.isOnline));
+        if (ev.lastSeenAt) setPeerLastSeen(ev.lastSeenAt);
+        return;
+      }
       if (ev.conversationId !== conversationId) return;
       if (ev.type === 'message:new' && ev.message) {
         setMessages((prev) =>
@@ -181,7 +233,7 @@ export default function ChatRoomScreen() {
       }
     });
     return unsub;
-  }, [subscribe, conversationId, user?.id, loadMessages]);
+  }, [subscribe, conversationId, user?.id, peerId, loadMessages]);
 
   const handleTextChange = (val: string) => {
     setText(val);
