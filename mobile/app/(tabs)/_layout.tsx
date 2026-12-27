@@ -1,10 +1,11 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Tabs, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { useAuth } from '../../src/contexts/AuthContext';
-import { Avatar } from '../../src/components/Avatar';
+
+const MITRACHAT_LOGO = require('../../assets/images/icon.png');
 
 function TabIcon({
   name,
@@ -59,7 +60,10 @@ export default function TabsLayout() {
               activeOpacity={0.75}
               onPress={() => router.push('/profile')}
             >
-              <Avatar name={user?.displayName || 'M'} uri={user?.avatarUrl} size={32} />
+              <Image
+                source={user?.avatarUrl ? { uri: user.avatarUrl } : MITRACHAT_LOGO}
+                style={styles.brandAvatar}
+              />
               <Text style={[styles.brandText, { color: colors.primary }]}>MitraChat</Text>
             </TouchableOpacity>
           ),
@@ -135,6 +139,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+  },
+  brandAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
   },
   brandText: {
     fontWeight: '800',
