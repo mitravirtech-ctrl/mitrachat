@@ -1,0 +1,160 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { query } from '../db/pool';
+import { buildObjectKey, createPresignedDownloadUrl, createPresignedUploadUrl } from '../lib/storage';
+import { isStorageConfigured } from '../config/env';
+import { authenticate, requireActive } from '../middleware/auth';
+import { asyncHandler, HttpError } from '../middleware/error';
+
+const router = Router();
+router.use(authenticate, requireActive);
+
+// POST /api/statuses/upload-url
+router.post(
+  '/upload-url',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      fileName: z.string().trim().min(1).max(160),
+      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    });
+    const { fileName, contentType } = schema.parse(req.body);
+    const objectKey = buildObjectKey('messages', `status-${req.user!.id}`, fileName);
+    const signed = await createPresignedUploadUrl({ objectKey, contentType, expiresInSeconds: 300 });
+    res.json(signed);
+  })
+);
+
+// GET /api/statuses (active 24h statuses from self + contacts + chat peers)
+router.get(
+  '/',
+  asyncHandler(async (req, res) => {
+    const userId = req.user!.id;
+    const rows = await query<{
+      id: string;
+      user_id: string;
+      status_type: 'text' | 'image';
+      body: string;
+      bg_color: string;
+      media_object_key: string | null;
+      expires_at: Date;
+      created_at: Date;
+      display_name: string;
+      avatar_object_key: string | null;
+      view_count: string;
+      viewed_by_me: boolean;
+    }>(
+      `SELECT s.id, s.user_id, s.status_type, s.body, s.bg_color, s.media_object_key,
+              s.expires_at, s.created_at,
+              p.display_name, p.avatar_object_key,
+              (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id) AS view_count,
+              EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = $1) AS viewed_by_me
+       FROM statuses s
+       JOIN user_profiles p ON p.user_id = s.user_id
+       WHERE s.expires_at > NOW()
+         AND (
+           s.user_id = $1
+           OR EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = s.user_id)
+           OR EXISTS (
+             SELECT 1 FROM conversation_members cm1
+             JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
+             WHERE cm1.user_id = $1 AND cm2.user_id = s.user_id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM blocked_users b
+           WHERE (b.blocker_id = $1 AND b.blocked_id = s.user_id)
+              OR (b.blocker_id = s.user_id AND b.blocked_id = $1)
+         )
+       ORDER BY s.created_at DESC
+       LIMIT 100`,
+      [userId]
+    );
+
+    const items = await Promise.all(
+      rows.rows.map(async (r) => ({
+        id: r.id,
+        userId: r.user_id,
+        displayName: r.display_name,
+        avatarUrl:
+          r.avatar_object_key && isStorageConfigured
+            ? await createPresignedDownloadUrl({ objectKey: r.avatar_object_key }).catch(() => null)
+            : null,
+        statusType: r.status_type,
+        body: r.body,
+        bgColor: r.bg_color,
+        mediaUrl:
+          r.media_object_key && isStorageConfigured
+            ? await createPresignedDownloadUrl({ objectKey: r.media_object_key }).catch(() => null)
+            : null,
+        expiresAt: r.expires_at,
+        createdAt: r.created_at,
+        viewCount: Number(r.view_count),
+        viewedByMe: Boolean(r.viewed_by_me),
+      }))
+    );
+
+    res.json({
+      myStatuses: items.filter((i) => i.userId === userId),
+      recentStatuses: items.filter((i) => i.userId !== userId),
+    });
+  })
+);
+
+// POST /api/statuses
+router.post(
+  '/',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      statusType: z.enum(['text', 'image']),
+      body: z.string().max(500).default(''),
+      bgColor: z.string().trim().max(20).default('#008069'),
+      mediaObjectKey: z.string().trim().max(400).optional().nullable(),
+    });
+    const data = schema.parse(req.body);
+
+    if (data.statusType === 'text' && !data.body.trim()) {
+      throw new HttpError(400, 'Status text cannot be empty.', 'EMPTY_STATUS');
+    }
+    if (data.statusType === 'image' && !data.mediaObjectKey) {
+      throw new HttpError(400, 'Image object key is required.', 'MEDIA_REQUIRED');
+    }
+
+    const result = await query(
+      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, expires_at)
+       VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '24 hours')
+       RETURNING id, status_type, body, bg_color, expires_at, created_at`,
+      [req.user!.id, data.statusType, data.body.trim(), data.bgColor, data.mediaObjectKey ?? null]
+    );
+    res.status(201).json({ status: result.rows[0] });
+  })
+);
+
+// POST /api/statuses/:id/view
+router.post(
+  '/:id/view',
+  asyncHandler(async (req, res) => {
+    await query(
+      `INSERT INTO status_views (status_id, viewer_id)
+       VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [req.params.id, req.user!.id]
+    );
+    res.json({ ok: true });
+  })
+);
+
+// DELETE /api/statuses/:id
+router.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const del = await query(
+      `DELETE FROM statuses WHERE id = $1 AND user_id = $2 RETURNING id`,
+      [req.params.id, req.user!.id]
+    );
+    if (del.rows.length === 0) {
+      throw new HttpError(404, 'Status not found.', 'NOT_FOUND');
+    }
+    res.json({ deleted: true });
+  })
+);
+
+export default router;

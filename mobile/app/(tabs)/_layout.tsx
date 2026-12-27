@@ -79,6 +79,21 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
+        name="status"
+        options={{
+          title: 'Status',
+          tabBarIcon: ({ color, focused }) => (
+            <TabIcon
+              name="disc-outline"
+              focusedName="disc"
+              color={color}
+              focused={focused}
+              pillColor={colors.tabPill}
+            />
+          ),
+        }}
+      />
+      <Tabs.Screen
         name="calls"
         options={{
           title: 'Calls',

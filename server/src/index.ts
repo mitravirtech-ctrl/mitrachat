@@ -17,6 +17,7 @@ import messageRoutes from './routes/messages';
 import mediaRoutes from './routes/media';
 import callRoutes from './routes/calls';
 import notificationRoutes from './routes/notifications';
+import statusRoutes from './routes/statuses';
 
 const app = express();
 
@@ -53,6 +54,7 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/media', mediaRoutes);
 app.use('/api/calls', callRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/statuses', statusRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: 'Route not found', code: 'NOT_FOUND' });
