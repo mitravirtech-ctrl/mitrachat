@@ -18,7 +18,32 @@ export default function ChatInfoScreen() {
   const [isLocked, setIsLocked] = useState(false);
   const [customPin, setCustomPin] = useState('');
   const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const [customName, setCustomName] = useState('');
+  const [nameSavedMsg, setNameSavedMsg] = useState('');
   const chatHasPassword = hasChatPin(id);
+  const peerMember = info?.type === 'direct' ? members.find((m) => m.id !== user?.id) : null;
+
+  const handleSaveNickname = async () => {
+    if (!peerMember) return;
+    const cleaned = customName.trim();
+    if (!cleaned) {
+      setNameSavedMsg('Enter a custom name first.');
+      return;
+    }
+    try {
+      await apiRequest('POST', '/api/users/contacts', {
+        contactUserId: peerMember.id,
+        nickname: cleaned,
+      });
+      setMembers((prev) =>
+        prev.map((m) => (m.id === peerMember.id ? { ...m, displayName: cleaned, nickname: cleaned } : m))
+      );
+      setCustomName('');
+      setNameSavedMsg(`Saved as "${cleaned}" (only visible on your account!).`);
+    } catch (err) {
+      setNameSavedMsg(err instanceof Error ? err.message : 'Unable to save nickname.');
+    }
+  };
 
   const handleSaveChatPin = async () => {
     const cleaned = customPin.trim();
@@ -94,6 +119,48 @@ export default function ChatInfoScreen() {
           {info?.type === 'group' ? `${members.length} members` : 'Private 1:1 conversation'}
         </Text>
       </View>
+
+      {peerMember ? (
+        <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
+          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
+            Rename Contact (Only for you)
+          </Text>
+          <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+            Set a custom name for this person like Telegram — their real name won&apos;t change for anyone else.
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            <TextInput
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.inputBg,
+                color: colors.text,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                fontSize: 14,
+              }}
+              value={customName}
+              onChangeText={(t) => {
+                setCustomName(t);
+                setNameSavedMsg('');
+              }}
+              placeholder={peerMember.displayName || 'Enter nickname'}
+              placeholderTextColor={colors.textMuted}
+            />
+            <TouchableOpacity
+              style={{ backgroundColor: colors.primary, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 }}
+              onPress={handleSaveNickname}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Save</Text>
+            </TouchableOpacity>
+          </View>
+          {nameSavedMsg ? (
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>{nameSavedMsg}</Text>
+          ) : null}
+        </View>
+      ) : null}
 
       <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>

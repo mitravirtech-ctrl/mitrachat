@@ -59,7 +59,7 @@ router.get(
                   AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
               ) AS unread_count,
               peer_u.id AS peer_id,
-              peer_p.display_name AS peer_display_name,
+              COALESCE(peer_nick.nickname, peer_p.display_name) AS peer_display_name,
               peer_p.unique_handle AS peer_handle,
               peer_p.avatar_object_key AS peer_avatar_key,
               peer_pr.is_online AS peer_is_online,
@@ -78,6 +78,7 @@ router.get(
        ) peer_ref ON TRUE
        LEFT JOIN users peer_u ON peer_u.id = peer_ref.user_id
        LEFT JOIN user_profiles peer_p ON peer_p.user_id = peer_u.id
+       LEFT JOIN contacts peer_nick ON peer_nick.owner_id = $1 AND peer_nick.contact_user_id = peer_u.id
        LEFT JOIN user_presence peer_pr ON peer_pr.user_id = peer_u.id
        WHERE cm.user_id = $1 AND cm.left_at IS NULL
        ORDER BY COALESCE(c.last_message_at, c.created_at) DESC`,
@@ -301,7 +302,7 @@ router.get(
     }
 
     const membersRes = await query(
-      `SELECT u.id, p.display_name, p.unique_handle, p.avatar_object_key,
+      `SELECT u.id, p.display_name, c_nick.nickname, p.unique_handle, p.avatar_object_key,
               cm.role, cm.joined_at,
               COALESCE(pr.is_online, FALSE) AS is_online,
               pr.last_seen_at,
@@ -309,16 +310,19 @@ router.get(
        FROM conversation_members cm
        JOIN users u ON u.id = cm.user_id
        JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN contacts c_nick ON c_nick.owner_id = $2 AND c_nick.contact_user_id = u.id
        LEFT JOIN user_presence pr ON pr.user_id = u.id
        WHERE cm.conversation_id = $1 AND cm.left_at IS NULL
        ORDER BY cm.role DESC, p.display_name ASC`,
-      [convId]
+      [convId, req.user!.id]
     );
 
     const members = await Promise.all(
       membersRes.rows.map(async (m) => ({
         id: m.id,
-        displayName: m.display_name,
+        displayName: m.nickname || m.display_name,
+        realDisplayName: m.display_name,
+        nickname: m.nickname || null,
         uniqueHandle: m.unique_handle,
         role: m.role,
         joinedAt: m.joined_at,
