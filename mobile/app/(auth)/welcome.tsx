@@ -43,7 +43,7 @@ export default function WelcomeScreen() {
           style={[styles.secondaryBtn, { borderColor: colors.border, backgroundColor: colors.surface }]}
           onPress={() => router.push('/(auth)/register')}
         >
-          <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Have an Invite Code? Join</Text>
+          <Text style={[styles.secondaryBtnText, { color: colors.text }]}>Create Account</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

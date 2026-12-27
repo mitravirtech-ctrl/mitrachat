@@ -6,7 +6,6 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -21,8 +20,6 @@ export default function RegisterScreen() {
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
-  const [requestApproval, setRequestApproval] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -32,10 +29,6 @@ export default function RegisterScreen() {
     setSuccessMsg('');
     if (!displayName.trim() || !email.trim() || password.length < 8) {
       setErrorMsg('Enter your name, a valid email, and a password (at least 8 characters).');
-      return;
-    }
-    if (!requestApproval && !inviteCode.trim()) {
-      setErrorMsg('Enter an invitation code or turn ON "No invite code? Request admin approval".');
       return;
     }
 
@@ -51,23 +44,22 @@ export default function RegisterScreen() {
           displayName: displayName.trim(),
           email: email.trim(),
           password,
-          inviteCode: requestApproval ? undefined : inviteCode.trim().toUpperCase(),
-          requestAccess: requestApproval,
+          requestAccess: true,
         },
         { auth: false }
       );
 
       setSuccessMsg(
         res.devVerificationCode
-          ? `${res.message}\nDev verification code: ${res.devVerificationCode}`
+          ? `${res.message}\nVerification code: ${res.devVerificationCode}`
           : res.message
       );
 
       if (Platform.OS !== 'web') {
         Alert.alert(
-          'Check your email',
+          'Account Created',
           res.devVerificationCode
-            ? `${res.message}\n\nDev verification code: ${res.devVerificationCode}`
+            ? `${res.message}\n\nVerification code: ${res.devVerificationCode}`
             : res.message
         );
       }
@@ -91,7 +83,7 @@ export default function RegisterScreen() {
       <ScrollView contentContainerStyle={[styles.container, { backgroundColor: colors.background }]}>
         <Text style={[styles.heading, { color: colors.text }]}>Join MitraChat</Text>
         <Text style={[styles.sub, { color: colors.textSecondary }]}>
-          Private access only. Use an invitation code or request approval from the admin.
+          Create your account in seconds. No invite code needed!
         </Text>
 
         <Text style={[styles.label, { color: colors.textSecondary }]}>Display Name</Text>
@@ -124,27 +116,6 @@ export default function RegisterScreen() {
           secureTextEntry
         />
 
-        <View style={[styles.toggleRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-          <Text style={{ color: colors.text, fontSize: 14, flex: 1 }}>
-            No invite code? Request admin approval
-          </Text>
-          <Switch value={requestApproval} onValueChange={setRequestApproval} trackColor={{ true: colors.primary }} />
-        </View>
-
-        {!requestApproval ? (
-          <>
-            <Text style={[styles.label, { color: colors.textSecondary }]}>Invitation Code</Text>
-            <TextInput
-              style={[styles.input, { backgroundColor: colors.inputBg, color: colors.text, borderColor: colors.border }]}
-              value={inviteCode}
-              onChangeText={setInviteCode}
-              placeholder="MC-XXXX-XXXX"
-              placeholderTextColor={colors.textMuted}
-              autoCapitalize="characters"
-            />
-          </>
-        ) : null}
-
         {errorMsg ? (
           <View style={[styles.banner, { backgroundColor: '#FDECEC', borderColor: colors.danger }]}>
             <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>{errorMsg}</Text>
@@ -165,9 +136,7 @@ export default function RegisterScreen() {
           {loading ? (
             <ActivityIndicator color={colors.primaryText} />
           ) : (
-            <Text style={[styles.btnText, { color: colors.primaryText }]}>
-              {requestApproval ? 'Submit Request' : 'Create Account'}
-            </Text>
+            <Text style={[styles.btnText, { color: colors.primaryText }]}>Create Account</Text>
           )}
         </TouchableOpacity>
       </ScrollView>
@@ -181,15 +150,6 @@ const styles = StyleSheet.create({
   sub: { fontSize: 14, marginTop: 6, marginBottom: 20, lineHeight: 20 },
   label: { fontSize: 13, fontWeight: '600', marginTop: 12, marginBottom: 6 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 13, fontSize: 15 },
-  toggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 16,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
   btn: { paddingVertical: 15, borderRadius: 14, alignItems: 'center', marginTop: 24 },
   btnText: { fontSize: 16, fontWeight: '700' },
   banner: { marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1 },

@@ -20,6 +20,18 @@ export default function NewChatScreen() {
       .catch(() => {});
   }, []);
 
+  const searchMore = async (q: string) => {
+    if (q.trim().length < 2) {
+      apiRequest<{ contacts: ContactItem[] }>('GET', '/api/users/contacts')
+        .then((res) => setContacts(res.contacts))
+        .catch(() => {});
+      return;
+    }
+    apiRequest<{ users: ContactItem[] }>('GET', `/api/users/search?q=${encodeURIComponent(q.trim())}`)
+      .then((res) => setContacts(res.users))
+      .catch(() => {});
+  };
+
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -61,6 +73,16 @@ export default function NewChatScreen() {
       <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Create Group Chat</Text>
         <Switch value={isGroup} onValueChange={setIsGroup} trackColor={{ true: colors.primary }} />
+      </View>
+
+      <View style={{ paddingHorizontal: 14, marginBottom: 8 }}>
+        <TextInput
+          style={[styles.input, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
+          onChangeText={searchMore}
+          placeholder="Search any MitraChat user by name or email..."
+          placeholderTextColor={colors.textMuted}
+          autoCapitalize="none"
+        />
       </View>
 
       {isGroup ? (

@@ -151,7 +151,7 @@ export default function LoginScreen() {
 
         <TouchableOpacity onPress={() => router.push('/(auth)/register')} style={styles.bottomLink}>
           <Text style={{ color: colors.textSecondary }}>
-            New here? <Text style={{ color: colors.primary, fontWeight: '700' }}>Register with invite code</Text>
+            New here? <Text style={{ color: colors.primary, fontWeight: '700' }}>Create New Account</Text>
           </Text>
         </TouchableOpacity>
 
