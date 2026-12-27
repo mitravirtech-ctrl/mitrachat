@@ -19,11 +19,11 @@ const envSchema = z.object({
   ADMIN_PASSWORD: z.string().min(8).optional(),
   ADMIN_DISPLAY_NAME: z.string().min(1).default('MitraChat Owner'),
 
-  S3_ENDPOINT: z.string().optional().default(''),
-  S3_REGION: z.string().default('ap-southeast-1'),
-  S3_BUCKET: z.string().default('mitrachat-media'),
-  S3_ACCESS_KEY_ID: z.string().optional().default(''),
-  S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
+  S3_ENDPOINT: z.string().optional().default('').transform((v) => v.trim()),
+  S3_REGION: z.string().default('ap-southeast-1').transform((v) => v.trim()),
+  S3_BUCKET: z.string().default('mitrachat-media').transform((v) => v.trim()),
+  S3_ACCESS_KEY_ID: z.string().optional().default('').transform((v) => v.trim()),
+  S3_SECRET_ACCESS_KEY: z.string().optional().default('').transform((v) => v.trim()),
   S3_FORCE_PATH_STYLE: z
     .string()
     .optional()
