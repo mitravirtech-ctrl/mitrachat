@@ -1,5 +1,4 @@
-import React from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -46,16 +45,19 @@ function RootStack() {
 }
 
 export default function RootLayout() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     ...Ionicons.font,
   });
+  const [timedOut, setTimedOut] = useState(false);
 
-  if (!fontsLoaded) {
-    return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#008069' }}>
-        <ActivityIndicator size="large" color="#FFFFFF" />
-      </View>
-    );
+  useEffect(() => {
+    const t = setTimeout(() => setTimedOut(true), 2000);
+    return () => clearTimeout(t);
+  }, []);
+
+  // Never block the app indefinitely on font loading
+  if (!fontsLoaded && !fontError && !timedOut) {
+    return null;
   }
 
   return (

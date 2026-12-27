@@ -2,7 +2,7 @@
   "expo": {
     "name": "MitraChat",
     "slug": "mitrachat",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "mitrachat",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.mitrachat.app",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#0B5D4F"
