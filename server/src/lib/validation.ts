@@ -58,6 +58,7 @@ export const updateProfileSchema = z.object({
   showLastSeen: z.boolean().optional(),
   showOnlineStatus: z.boolean().optional(),
   showReadReceipts: z.boolean().optional(),
+  isPrivateAccount: z.boolean().optional(),
   allowProfilePhotoVisibility: z.enum(['everyone_approved', 'contacts', 'nobody']).optional(),
 });
 

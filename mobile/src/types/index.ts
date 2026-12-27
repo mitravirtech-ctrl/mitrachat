@@ -12,6 +12,7 @@ export interface UserProfile {
   showLastSeen: boolean;
   showOnlineStatus: boolean;
   showReadReceipts: boolean;
+  isPrivateAccount?: boolean;
   allowProfilePhotoVisibility: 'everyone_approved' | 'contacts' | 'nobody';
 }
 

@@ -97,11 +97,13 @@ async function serializeUser(userId: string) {
     show_last_seen: boolean;
     show_online_status: boolean;
     show_read_receipts: boolean;
+    is_private_account: boolean;
     allow_profile_photo_visibility: string;
   }>(
     `SELECT u.id, u.email, u.role, u.account_status, u.email_verified, u.created_at,
             p.unique_handle, p.display_name, p.bio, p.avatar_object_key,
             p.show_last_seen, p.show_online_status, p.show_read_receipts,
+            COALESCE(p.is_private_account, FALSE) AS is_private_account,
             p.allow_profile_photo_visibility
      FROM users u
      JOIN user_profiles p ON p.user_id = u.id
@@ -129,6 +131,7 @@ async function serializeUser(userId: string) {
     showLastSeen: r.show_last_seen,
     showOnlineStatus: r.show_online_status,
     showReadReceipts: r.show_read_receipts,
+    isPrivateAccount: Boolean(r.is_private_account),
     allowProfilePhotoVisibility: r.allow_profile_photo_visibility,
   };
 }

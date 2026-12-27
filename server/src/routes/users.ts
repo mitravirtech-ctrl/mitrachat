@@ -26,6 +26,7 @@ router.patch(
       ['showLastSeen', 'show_last_seen'],
       ['showOnlineStatus', 'show_online_status'],
       ['showReadReceipts', 'show_read_receipts'],
+      ['isPrivateAccount', 'is_private_account'],
       ['allowProfilePhotoVisibility', 'allow_profile_photo_visibility'],
     ];
 
@@ -46,7 +47,9 @@ router.patch(
        SET ${fields.join(', ')}, updated_at = NOW()
        WHERE user_id = $${values.length}
        RETURNING user_id, unique_handle, display_name, bio, avatar_object_key,
-                 show_last_seen, show_online_status, show_read_receipts, allow_profile_photo_visibility`,
+                 show_last_seen, show_online_status, show_read_receipts,
+                 COALESCE(is_private_account, FALSE) AS is_private_account,
+                 allow_profile_photo_visibility`,
       values
     );
 
@@ -67,6 +70,7 @@ router.patch(
         showLastSeen: r.show_last_seen,
         showOnlineStatus: r.show_online_status,
         showReadReceipts: r.show_read_receipts,
+        isPrivateAccount: Boolean(r.is_private_account),
         allowProfilePhotoVisibility: r.allow_profile_photo_visibility,
       },
     });
@@ -144,7 +148,85 @@ router.delete(
   })
 );
 
-// GET /api/users/search?q= (search approved users only; requires query >= 2 chars so full user DB isn't exposed)
+// GET /api/users/discover (Telegram/Instagram-style list of Public accounts + your contacts)
+router.get(
+  '/discover',
+  asyncHandler(async (req, res) => {
+    const result = await query<{
+      id: string;
+      unique_handle: string;
+      display_name: string;
+      bio: string;
+      avatar_object_key: string | null;
+      is_online: boolean;
+      last_seen_at: Date;
+      show_online_status: boolean;
+      show_last_seen: boolean;
+      is_private_account: boolean;
+      is_contact: boolean;
+    }>(
+      `SELECT u.id, p.unique_handle, p.display_name, p.bio, p.avatar_object_key,
+              COALESCE(pr.is_online, FALSE) AS is_online,
+              COALESCE(pr.last_seen_at, u.created_at) AS last_seen_at,
+              p.show_online_status, p.show_last_seen,
+              COALESCE(p.is_private_account, FALSE) AS is_private_account,
+              EXISTS(SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = u.id) AS is_contact
+       FROM users u
+       JOIN user_profiles p ON p.user_id = u.id
+       LEFT JOIN user_presence pr ON pr.user_id = u.id
+       WHERE u.account_status = 'active'
+         AND u.email_verified = TRUE
+         AND u.id <> $1
+         AND (
+           COALESCE(p.is_private_account, FALSE) = FALSE
+           OR EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = u.id)
+           OR EXISTS (
+             SELECT 1 FROM conversation_members cm1
+             JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
+             WHERE cm1.user_id = $1 AND cm2.user_id = u.id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM blocked_users b
+           WHERE (b.blocker_id = $1 AND b.blocked_id = u.id)
+              OR (b.blocker_id = u.id AND b.blocked_id = $1)
+         )
+         AND (
+           COALESCE(p.is_private_account, FALSE) = FALSE
+           OR EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = u.id)
+           OR EXISTS (
+             SELECT 1 FROM conversation_members cm1
+             JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
+             WHERE cm1.user_id = $1 AND cm2.user_id = u.id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+           )
+         )
+       ORDER BY p.display_name ASC
+       LIMIT 100`,
+      [req.user!.id]
+    );
+
+    const users = await Promise.all(
+      result.rows.map(async (r) => ({
+        id: r.id,
+        uniqueHandle: r.unique_handle,
+        displayName: r.display_name,
+        bio: r.bio,
+        avatarUrl:
+          r.avatar_object_key && isStorageConfigured
+            ? await createPresignedDownloadUrl({ objectKey: r.avatar_object_key }).catch(() => null)
+            : null,
+        isOnline: r.show_online_status ? r.is_online : false,
+        lastSeenAt: r.show_last_seen ? r.last_seen_at : null,
+        isPrivateAccount: Boolean(r.is_private_account),
+        isContact: r.is_contact,
+      }))
+    );
+
+    res.json({ users });
+  })
+);
+
+// GET /api/users/search?q= (respects Public vs Private account setting)
 router.get(
   '/search',
   asyncHandler(async (req, res) => {
@@ -178,6 +260,15 @@ router.get(
        WHERE u.account_status = 'active'
          AND u.email_verified = TRUE
          AND u.id <> $1
+         AND (
+           COALESCE(p.is_private_account, FALSE) = FALSE
+           OR EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = u.id)
+           OR EXISTS (
+             SELECT 1 FROM conversation_members cm1
+             JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
+             WHERE cm1.user_id = $1 AND cm2.user_id = u.id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+           )
+         )
          AND NOT EXISTS (
            SELECT 1 FROM blocked_users b
            WHERE (b.blocker_id = $1 AND b.blocked_id = u.id)

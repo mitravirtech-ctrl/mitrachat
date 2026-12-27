@@ -14,6 +14,7 @@ export default function PrivacyScreen() {
   const [showLastSeen, setShowLastSeen] = useState(Boolean(user?.showLastSeen));
   const [showOnline, setShowOnline] = useState(Boolean(user?.showOnlineStatus));
   const [showReceipts, setShowReceipts] = useState(Boolean(user?.showReadReceipts));
+  const [isPrivate, setIsPrivate] = useState(Boolean(user?.isPrivateAccount));
   const [blocked, setBlocked] = useState<any[]>([]);
 
   useEffect(() => {
@@ -86,6 +87,27 @@ export default function PrivacyScreen() {
           <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
         </TouchableOpacity>
       ) : null}
+
+      <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>Private Account</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
+              {isPrivate
+                ? 'Private: Only people you chat with or add can find you.'
+                : 'Public: Anyone on MitraChat can find your name & message you (like Telegram/Instagram).'}
+            </Text>
+          </View>
+          <Switch
+            value={isPrivate}
+            onValueChange={(v) => {
+              setIsPrivate(v);
+              updateFlag({ isPrivateAccount: v });
+            }}
+            trackColor={{ true: colors.primary }}
+          />
+        </View>
+      </View>
 
       <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <View style={styles.toggleRow}>

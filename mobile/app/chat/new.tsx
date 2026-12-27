@@ -14,17 +14,19 @@ export default function NewChatScreen() {
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  useEffect(() => {
-    apiRequest<{ contacts: ContactItem[] }>('GET', '/api/users/contacts')
-      .then((res) => setContacts(res.contacts))
+  const loadDiscover = () => {
+    apiRequest<{ users: ContactItem[] }>('GET', '/api/users/discover')
+      .then((res) => setContacts(res.users))
       .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadDiscover();
   }, []);
 
   const searchMore = async (q: string) => {
     if (q.trim().length < 2) {
-      apiRequest<{ contacts: ContactItem[] }>('GET', '/api/users/contacts')
-        .then((res) => setContacts(res.contacts))
-        .catch(() => {});
+      loadDiscover();
       return;
     }
     apiRequest<{ users: ContactItem[] }>('GET', `/api/users/search?q=${encodeURIComponent(q.trim())}`)

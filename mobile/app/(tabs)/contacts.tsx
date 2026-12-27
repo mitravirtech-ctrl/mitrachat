@@ -25,8 +25,8 @@ export default function ContactsScreen() {
 
   const loadContacts = useCallback(async () => {
     try {
-      const res = await apiRequest<{ contacts: ContactItem[] }>('GET', '/api/users/contacts');
-      setContacts(res.contacts);
+      const res = await apiRequest<{ users: ContactItem[] }>('GET', '/api/users/discover');
+      setContacts(res.users);
     } catch {
       // ignore
     }
