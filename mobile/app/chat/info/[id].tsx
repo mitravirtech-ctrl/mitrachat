@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Alert, FlatList, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { Avatar } from '../../../src/components/Avatar';
 import { useAuth } from '../../../src/contexts/AuthContext';
 import { useTheme } from '../../../src/contexts/ThemeContext';
 import { useAppLock } from '../../../src/contexts/AppLockContext';
 import { apiRequest } from '../../../src/lib/api';
+import { WALLPAPER_COLORS, setChatWallpaper } from '../../../src/lib/wallpaper';
 
 export default function ChatInfoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -20,8 +22,31 @@ export default function ChatInfoScreen() {
   const [pinSavedMsg, setPinSavedMsg] = useState('');
   const [customName, setCustomName] = useState('');
   const [nameSavedMsg, setNameSavedMsg] = useState('');
+  const [wpMsg, setWpMsg] = useState('');
   const chatHasPassword = hasChatPin(id);
   const peerMember = info?.type === 'direct' ? members.find((m) => m.id !== user?.id) : null;
+
+  const pickWallpaperColor = async (hex: string) => {
+    await setChatWallpaper(id, { type: 'color', value: hex });
+    setWpMsg('Chat background color updated!');
+  };
+
+  const pickWallpaperPhoto = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to set a chat wallpaper.');
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+    });
+    if (res.canceled || !res.assets[0]) return;
+    await setChatWallpaper(id, { type: 'image', value: res.assets[0].uri });
+    setWpMsg('Chat wallpaper photo updated!');
+  };
+
+  const resetWallpaper = async () => {
+    await setChatWallpaper(id, { type: 'default', value: '' });
+    setWpMsg('Chat wallpaper reset to default.');
+  };
 
   const handleSaveNickname = async () => {
     if (!peerMember) return;
@@ -118,6 +143,43 @@ export default function ChatInfoScreen() {
         <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
           {info?.type === 'group' ? `${members.length} members` : 'Private 1:1 conversation'}
         </Text>
+      </View>
+
+      <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
+        <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
+          Chat Background (Wallpaper)
+        </Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+          {WALLPAPER_COLORS.map((hex) => (
+            <TouchableOpacity
+              key={hex}
+              onPress={() => pickWallpaperColor(hex)}
+              style={{
+                width: 30,
+                height: 30,
+                borderRadius: 15,
+                backgroundColor: hex,
+                borderWidth: 1.5,
+                borderColor: colors.border,
+              }}
+            />
+          ))}
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <TouchableOpacity
+            style={{ flex: 1, backgroundColor: colors.primary, paddingVertical: 9, borderRadius: 10, alignItems: 'center' }}
+            onPress={pickWallpaperPhoto}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Choose Photo</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={{ paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
+            onPress={resetWallpaper}
+          >
+            <Text style={{ color: colors.textSecondary, fontWeight: '600', fontSize: 13 }}>Reset</Text>
+          </TouchableOpacity>
+        </View>
+        {wpMsg ? <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>{wpMsg}</Text> : null}
       </View>
 
       {peerMember ? (

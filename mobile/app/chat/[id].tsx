@@ -4,6 +4,7 @@ import {
   Alert,
   FlatList,
   Image,
+  ImageBackground,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -14,7 +15,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
@@ -24,6 +25,7 @@ import { useTheme } from '../../src/contexts/ThemeContext';
 import { useSocket } from '../../src/contexts/SocketContext';
 import { useAppLock } from '../../src/contexts/AppLockContext';
 import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
+import { ChatWallpaper, getChatWallpaper } from '../../src/lib/wallpaper';
 import { ChatMessage } from '../../src/types';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -60,6 +62,13 @@ export default function ChatRoomScreen() {
   };
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [wallpaper, setWallpaper] = useState<ChatWallpaper>({ type: 'default', value: '' });
+
+  useFocusEffect(
+    useCallback(() => {
+      getChatWallpaper(conversationId).then(setWallpaper);
+    }, [conversationId])
+  );
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [text, setText] = useState('');
@@ -409,12 +418,21 @@ export default function ChatRoomScreen() {
     );
   }
 
+  const bgColor = wallpaper.type === 'color' ? wallpaper.value : colors.chatWallpaper;
+
   return (
     <KeyboardAvoidingView
-      style={[styles.container, { backgroundColor: colors.chatWallpaper }]}
+      style={[styles.container, { backgroundColor: bgColor }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       keyboardVerticalOffset={90}
     >
+      {wallpaper.type === 'image' && wallpaper.value ? (
+        <ImageBackground
+          source={{ uri: wallpaper.value }}
+          style={StyleSheet.absoluteFillObject}
+          resizeMode="cover"
+        />
+      ) : null}
       {peerTyping ? (
         <View style={[styles.typingBanner, { backgroundColor: colors.primaryLight }]}>
           <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>Typing...</Text>
