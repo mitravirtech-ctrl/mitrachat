@@ -70,6 +70,23 @@ export async function createPresignedDownloadUrl(params: {
   return getSignedUrl(client, cmd, { expiresIn: expiresInSeconds });
 }
 
+export async function uploadBuffer(params: {
+  objectKey: string;
+  contentType: string;
+  body: Buffer;
+}): Promise<string> {
+  const client = getClient();
+  await client.send(
+    new PutObjectCommand({
+      Bucket: env.S3_BUCKET,
+      Key: params.objectKey,
+      ContentType: params.contentType,
+      Body: params.body,
+    })
+  );
+  return params.objectKey;
+}
+
 export async function deleteObject(objectKey: string): Promise<void> {
   if (!isStorageConfigured) return;
   const client = getClient();

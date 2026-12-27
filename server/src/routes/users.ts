@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, withTransaction } from '../db/pool';
 import { updateProfileSchema } from '../lib/validation';
-import { buildObjectKey, createPresignedDownloadUrl, createPresignedUploadUrl } from '../lib/storage';
+import { buildObjectKey, createPresignedDownloadUrl, createPresignedUploadUrl, uploadBuffer } from '../lib/storage';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive } from '../middleware/auth';
 import { asyncHandler, HttpError } from '../middleware/error';
@@ -70,6 +70,35 @@ router.patch(
         allowProfilePhotoVisibility: r.allow_profile_photo_visibility,
       },
     });
+  })
+);
+
+// POST /api/users/me/avatar (direct base64 upload — 100% reliable on Android release APKs)
+router.post(
+  '/me/avatar',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      base64: z.string().min(16).max(6_500_000),
+      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
+      fileName: z.string().trim().min(1).max(120).default('avatar.jpg'),
+    });
+    const { base64, contentType, fileName } = schema.parse(req.body);
+    const cleaned = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length === 0) {
+      throw new HttpError(400, 'Invalid image data.', 'INVALID_IMAGE');
+    }
+
+    const objectKey = buildObjectKey('avatars', req.user!.id, fileName);
+    await uploadBuffer({ objectKey, contentType, body: buffer });
+
+    await query(
+      `UPDATE user_profiles SET avatar_object_key = $1, updated_at = NOW() WHERE user_id = $2`,
+      [objectKey, req.user!.id]
+    );
+
+    const avatarUrl = await createPresignedDownloadUrl({ objectKey }).catch(() => null);
+    res.json({ avatarObjectKey: objectKey, avatarUrl, message: 'Profile photo updated!' });
   })
 );
 
