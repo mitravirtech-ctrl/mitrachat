@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   PermissionsAndroid,
@@ -71,6 +71,21 @@ function CallRoomInner({
 
   const remoteJoined = remoteParticipants.length > 0;
   const isConnected = connectionState === ConnectionState.Connected;
+  const hadRemoteRef = useRef(false);
+
+  // Track if remote ever joined, and auto-end the call cleanly when they leave
+  useEffect(() => {
+    if (remoteJoined) {
+      hadRemoteRef.current = true;
+      return;
+    }
+    if (hadRemoteRef.current && !remoteJoined) {
+      const t = setTimeout(() => {
+        onEnd();
+      }, 1000);
+      return () => clearTimeout(t);
+    }
+  }, [remoteJoined, onEnd]);
 
   // Timer starts once both users are in the room
   useEffect(() => {

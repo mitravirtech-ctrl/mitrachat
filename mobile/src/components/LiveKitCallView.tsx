@@ -85,6 +85,12 @@ export function LiveKitCallView({
         setRemoteJoined(false);
         setHasRemoteVideo(false);
         if (remoteVideoRef.current) remoteVideoRef.current.innerHTML = '';
+        // Auto-close 1s after the other person leaves the room
+        setTimeout(() => {
+          if (active && room.remoteParticipants.size === 0) {
+            onEnd();
+          }
+        }, 1000);
       }
     });
 
