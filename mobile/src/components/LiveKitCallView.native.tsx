@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import {
   AudioSession,
+  AndroidAudioTypePresets,
   LiveKitRoom,
   VideoTrack,
   useConnectionState,
@@ -241,6 +242,7 @@ export function LiveKitCallView({
   const isVideo = mode === 'video';
   const [ready, setReady] = useState(false);
   const [permDenied, setPermDenied] = useState(false);
+  const [connError, setConnError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -251,9 +253,19 @@ export function LiveKitCallView({
         setPermDenied(true);
         return;
       }
+      if (Platform.OS === 'android') {
+        await AudioSession.configureAudio({
+          android: {
+            preferredOutputList: isVideo
+              ? ['bluetooth', 'headset', 'speaker', 'earpiece']
+              : ['bluetooth', 'headset', 'earpiece', 'speaker'],
+            audioTypeOptions: AndroidAudioTypePresets.communication,
+          },
+        }).catch(() => {});
+      }
       await AudioSession.startAudioSession().catch(() => {});
       if (Platform.OS === 'android') {
-        AudioSession.selectAudioOutput(isVideo ? 'speaker' : 'earpiece').catch(() => {});
+        await AudioSession.selectAudioOutput(isVideo ? 'speaker' : 'earpiece').catch(() => {});
       }
       if (mounted) setReady(true);
     })();
@@ -263,6 +275,21 @@ export function LiveKitCallView({
       AudioSession.stopAudioSession().catch(() => {});
     };
   }, [isVideo]);
+
+  if (connError) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.audioStage}>
+          <Ionicons name="warning-outline" size={64} color="#FDE68A" />
+          <Text style={styles.name}>Call Connection Failed</Text>
+          <Text style={styles.permText}>{connError}</Text>
+          <TouchableOpacity style={styles.endBtn} onPress={onEnd}>
+            <Ionicons name="call" size={26} color="#FFFFFF" style={{ transform: [{ rotate: '135deg' }] }} />
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   if (permDenied) {
     return (
@@ -300,8 +327,11 @@ export function LiveKitCallView({
       audio={true}
       video={isVideo}
       options={{ adaptiveStream: { pixelDensity: 'screen' } }}
+      onError={(err) => {
+        setConnError(err?.message || 'Unable to connect to LiveKit call server.');
+      }}
       onDisconnected={() => {
-        // Keep controlled by our signaling / end button
+        // Controlled by signaling / end button
       }}
     >
       <CallRoomInner mode={mode} peerName={peerName} isCaller={isCaller} onEnd={onEnd} />

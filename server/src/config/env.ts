@@ -30,9 +30,9 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v === 'true' || v === '1'),
 
-  LIVEKIT_URL: z.string().optional().default(''),
-  LIVEKIT_API_KEY: z.string().optional().default(''),
-  LIVEKIT_API_SECRET: z.string().optional().default(''),
+  LIVEKIT_URL: z.string().optional().default('').transform((v) => v.trim()),
+  LIVEKIT_API_KEY: z.string().optional().default('').transform((v) => v.trim()),
+  LIVEKIT_API_SECRET: z.string().optional().default('').transform((v) => v.trim()),
 
   SMTP_HOST: z.string().optional().default(''),
   SMTP_PORT: z.coerce.number().int().positive().default(587),

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, SafeAreaView, StyleSheet, Text, TouchableOpacity, Vibration, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from '../../src/components/Avatar';
@@ -14,6 +14,22 @@ export default function IncomingCallScreen() {
   }>();
   const { subscribe } = useSocket();
   const [accepting, setAccepting] = useState(false);
+
+  // Vibrate while incoming call is ringing; stop immediately when accepted/declined/closed
+  useEffect(() => {
+    try {
+      Vibration.vibrate([0, 700, 1000], true);
+    } catch {
+      // ignore on web
+    }
+    return () => {
+      try {
+        Vibration.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   // Auto-close if caller cancels / hangs up while ringing
   useEffect(() => {
