@@ -23,13 +23,15 @@ export function LiveKitCallView({
 }: LiveKitCallViewProps) {
   const isVideo = mode === 'video';
   const roomRef = useRef<Room | null>(null);
-  const remoteMediaRef = useRef<HTMLDivElement | null>(null);
+  const remoteVideoRef = useRef<HTMLDivElement | null>(null);
+  const remoteAudioRef = useRef<HTMLDivElement | null>(null);
   const localVideoRef = useRef<HTMLDivElement | null>(null);
 
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'error'>('connecting');
   const [remoteJoined, setRemoteJoined] = useState(false);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(0);
 
@@ -41,17 +43,21 @@ export function LiveKitCallView({
 
   useEffect(() => {
     let active = true;
-    const room = new Room({ adaptiveStream: true });
+    const room = new Room({ adaptiveStream: false });
     roomRef.current = room;
 
     const attachTrack = (track: any, isLocal: boolean) => {
       if (track.kind === Track.Kind.Audio && !isLocal) {
-        const el = track.attach();
+        const el: HTMLAudioElement = track.attach();
         el.autoplay = true;
-        remoteMediaRef.current?.appendChild(el);
+        remoteAudioRef.current?.appendChild(el);
+        el.play?.().catch(() => {});
       }
       if (track.kind === Track.Kind.Video) {
-        const el = track.attach();
+        const el: HTMLVideoElement = track.attach();
+        el.autoplay = true;
+        el.playsInline = true;
+        el.muted = true;
         el.style.width = '100%';
         el.style.height = '100%';
         el.style.objectFit = 'cover';
@@ -61,9 +67,12 @@ export function LiveKitCallView({
             localVideoRef.current.innerHTML = '';
             localVideoRef.current.appendChild(el);
           }
-        } else if (remoteMediaRef.current) {
-          remoteMediaRef.current.appendChild(el);
+        } else if (remoteVideoRef.current) {
+          remoteVideoRef.current.innerHTML = '';
+          remoteVideoRef.current.appendChild(el);
+          if (active) setHasRemoteVideo(true);
         }
+        el.play?.().catch(() => {});
       }
     };
 
@@ -74,6 +83,8 @@ export function LiveKitCallView({
     room.on(RoomEvent.ParticipantDisconnected, () => {
       if (active && room.remoteParticipants.size === 0) {
         setRemoteJoined(false);
+        setHasRemoteVideo(false);
+        if (remoteVideoRef.current) remoteVideoRef.current.innerHTML = '';
       }
     });
 
@@ -84,6 +95,9 @@ export function LiveKitCallView({
 
     room.on(RoomEvent.TrackUnsubscribed, (track) => {
       track.detach().forEach((el) => el.remove());
+      if (track.kind === Track.Kind.Video && active) {
+        setHasRemoteVideo(false);
+      }
     });
 
     room.on(RoomEvent.LocalTrackPublished, (pub) => {
@@ -95,10 +109,28 @@ export function LiveKitCallView({
         await room.connect(serverUrl, token);
         if (!active) return;
         setConnState('connected');
-        if (room.remoteParticipants.size > 0) setRemoteJoined(true);
-        await room.localParticipant.setMicrophoneEnabled(true);
+
+        // Attach any tracks that were already published before we joined
+        room.remoteParticipants.forEach((participant) => {
+          setRemoteJoined(true);
+          participant.trackPublications.forEach((pub) => {
+            if (pub.track && pub.isSubscribed) {
+              attachTrack(pub.track, false);
+            }
+          });
+        });
+
+        try {
+          await room.localParticipant.setMicrophoneEnabled(true);
+        } catch {
+          // Browser may have no mic or denied permission
+        }
         if (isVideo) {
-          await room.localParticipant.setCameraEnabled(true);
+          try {
+            await room.localParticipant.setCameraEnabled(true);
+          } catch {
+            // Browser may have no camera or denied permission
+          }
         }
       } catch (err) {
         if (!active) return;
@@ -140,19 +172,22 @@ export function LiveKitCallView({
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Hidden/full remote media container for Web HTMLAudioElement/HTMLVideoElement */}
       <View style={styles.mediaStage}>
+        {/* Hidden audio sink */}
+        <div ref={remoteAudioRef} style={{ display: 'none' }} />
+
+        {/* Full-screen remote video */}
         <div
-          ref={remoteMediaRef}
+          ref={remoteVideoRef}
           style={{
             position: 'absolute',
             inset: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'none',
+            backgroundColor: '#071412',
+            zIndex: 1,
           }}
         />
+
+        {/* Local camera PiP */}
         {isVideo ? (
           <div
             ref={localVideoRef}
@@ -160,8 +195,8 @@ export function LiveKitCallView({
               position: 'absolute',
               top: 16,
               right: 16,
-              width: 140,
-              height: 190,
+              width: 150,
+              height: 200,
               borderRadius: 12,
               overflow: 'hidden',
               border: '2px solid rgba(255,255,255,0.65)',
@@ -171,14 +206,22 @@ export function LiveKitCallView({
           />
         ) : null}
 
-        <View style={styles.center}>
-          <Text style={styles.label}>MitraChat {isVideo ? 'Video' : 'Audio'} Call</Text>
-          <Avatar name={peerName || 'User'} size={112} />
-          <Text style={styles.name}>{peerName || 'MitraChat User'}</Text>
-          <Text style={[styles.status, connState === 'error' && { color: '#FCA5A5' }]}>
-            {statusText}
-          </Text>
-        </View>
+        {/* Show avatar only when remote video is not active */}
+        {!hasRemoteVideo ? (
+          <View style={[styles.center, { zIndex: 5 }]}>
+            <Text style={styles.label}>MitraChat {isVideo ? 'Video' : 'Audio'} Call</Text>
+            <Avatar name={peerName || 'User'} size={112} />
+            <Text style={styles.name}>{peerName || 'MitraChat User'}</Text>
+            <Text style={[styles.status, connState === 'error' && { color: '#FCA5A5' }]}>
+              {statusText}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.topPill}>
+            <Text style={styles.topPillName}>{peerName || 'MitraChat User'}</Text>
+            <Text style={styles.topPillStatus}>{statusText}</Text>
+          </View>
+        )}
       </View>
 
       <View style={styles.controls}>
@@ -207,13 +250,25 @@ export function LiveKitCallView({
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#0B2B25', justifyContent: 'space-between' },
+  container: { flex: 1, backgroundColor: '#071412', justifyContent: 'space-between' },
   mediaStage: { flex: 1, position: 'relative' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 24 },
   label: { color: 'rgba(255,255,255,0.72)', fontSize: 13, letterSpacing: 1, textTransform: 'uppercase' },
   name: { color: '#FFFFFF', fontSize: 28, fontWeight: '800' },
   status: { color: '#25D366', fontSize: 16, fontWeight: '600', textAlign: 'center' },
-  controls: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingVertical: 24 },
+  topPill: {
+    position: 'absolute',
+    top: 16,
+    left: 16,
+    zIndex: 10,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
+  },
+  topPillName: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  topPillStatus: { color: '#25D366', fontSize: 12, fontWeight: '600', marginTop: 2 },
+  controls: { flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', paddingVertical: 20, backgroundColor: 'rgba(0,0,0,0.35)' },
   ctrlBtn: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
   ctrlActive: { backgroundColor: '#18A08B' },
   endBtn: { width: 70, height: 70, borderRadius: 35, backgroundColor: '#D14343', alignItems: 'center', justifyContent: 'center' },
