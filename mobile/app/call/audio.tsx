@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, SafeAreaView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -26,16 +26,19 @@ export default function AudioCallScreen() {
 
   const { subscribe } = useSocket();
   const isCaller = !existingCallId && Boolean(calleeId);
+  const initiatedRef = useRef(false);
   const [callId, setCallId] = useState<string | null>(existingCallId ?? null);
   const [serverUrl, setServerUrl] = useState<string>(initialUrl ?? '');
   const [token, setToken] = useState<string>(initialToken ?? '');
   const [status, setStatus] = useState(existingCallId ? 'Connecting...' : 'Calling...');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [livekitReady, setLivekitReady] = useState<boolean | null>(
     initialUrl && initialToken ? true : null
   );
 
   useEffect(() => {
-    if (!existingCallId && calleeId) {
+    if (!existingCallId && calleeId && !initiatedRef.current) {
+      initiatedRef.current = true;
       apiRequest<{
         call: { id: string };
         livekit: { configured: boolean; token: string | null; url: string | null };
@@ -56,8 +59,10 @@ export default function AudioCallScreen() {
           }
         })
         .catch((err) => {
-          Alert.alert('Call failed', err instanceof Error ? err.message : 'Unable to place call.');
-          router.back();
+          const msg = err instanceof Error ? err.message : 'Unable to place call.';
+          setErrorMsg(msg);
+          setStatus('Call failed');
+          Alert.alert('Call failed', msg);
         });
     }
   }, [existingCallId, calleeId, conversationId]);
@@ -100,9 +105,10 @@ export default function AudioCallScreen() {
         <Avatar name={peerName || 'User'} size={110} />
         <Text style={styles.name}>{peerName || 'MitraChat User'}</Text>
         <View style={styles.statusRow}>
-          <ActivityIndicator size="small" color="#25D366" />
-          <Text style={styles.status}>{status}</Text>
+          {!errorMsg ? <ActivityIndicator size="small" color="#25D366" /> : null}
+          <Text style={[styles.status, errorMsg ? { color: '#FCA5A5' } : null]}>{status}</Text>
         </View>
+        {errorMsg ? <Text style={styles.notice}>{errorMsg}</Text> : null}
         {livekitReady === false ? (
           <Text style={styles.notice}>
             Add LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET on Render to stream WebRTC audio across networks.
