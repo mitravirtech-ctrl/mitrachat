@@ -16,6 +16,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Avatar } from '../src/components/Avatar';
 import { useAuth } from '../src/contexts/AuthContext';
 import { useTheme } from '../src/contexts/ThemeContext';
+import { useAppLock } from '../src/contexts/AppLockContext';
 import { apiRequest } from '../src/lib/api';
 
 interface PendingAvatar {
@@ -28,6 +29,7 @@ interface PendingAvatar {
 export default function ProfileScreen() {
   const { user, refreshUser } = useAuth();
   const { colors } = useTheme();
+  const { setPickerActive } = useAppLock();
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [uniqueHandle, setUniqueHandle] = useState(user?.uniqueHandle || '');
   const [bio, setBio] = useState(user?.bio || '');
@@ -83,38 +85,47 @@ export default function ProfileScreen() {
 
   const pickFromGallery = async () => {
     setStatusMsg(null);
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      setStatusMsg({ text: 'Allow photo library access to select a profile photo.', isError: true });
-      return;
-    }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.45,
-      base64: true,
-    });
-    if (!result.canceled && result.assets[0]) {
-      openEditorWithAsset(result.assets[0]);
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        setStatusMsg({ text: 'Allow photo library access to select a profile photo.', isError: true });
+        return;
+      }
+      // Use our own guaranteed in-app Crop/Zoom/Fit/Rotate editor (allowsEditing:false ensures base64 is always returned!)
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.45,
+        base64: true,
+      });
+      if (!result.canceled && result.assets[0]) {
+        openEditorWithAsset(result.assets[0]);
+      }
+    } finally {
+      setPickerActive(false);
     }
   };
 
   const takePhoto = async () => {
     setStatusMsg(null);
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) {
-      setStatusMsg({ text: 'Allow camera access to take a profile photo.', isError: true });
-      return;
-    }
-    const result = await ImagePicker.launchCameraAsync({
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.45,
-      base64: true,
-    });
-    if (!result.canceled && result.assets[0]) {
-      openEditorWithAsset(result.assets[0]);
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        setStatusMsg({ text: 'Allow camera access to take a profile photo.', isError: true });
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        allowsEditing: false,
+        quality: 0.45,
+        base64: true,
+      });
+      if (!result.canceled && result.assets[0]) {
+        openEditorWithAsset(result.assets[0]);
+      }
+    } finally {
+      setPickerActive(false);
     }
   };
 

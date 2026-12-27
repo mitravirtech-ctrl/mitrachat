@@ -14,7 +14,7 @@ export default function ChatInfoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user } = useAuth();
   const { colors } = useTheme();
-  const { hasChatPin, setChatPin, removeChatPin } = useAppLock();
+  const { hasChatPin, setChatPin, removeChatPin, setPickerActive } = useAppLock();
   const [info, setInfo] = useState<any>(null);
   const [members, setMembers] = useState<any[]>([]);
   const [isLocked, setIsLocked] = useState(false);
@@ -32,15 +32,20 @@ export default function ChatInfoScreen() {
   };
 
   const pickWallpaperPhoto = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to set a chat wallpaper.');
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      quality: 0.7,
-    });
-    if (res.canceled || !res.assets[0]) return;
-    await setChatWallpaper(id, { type: 'image', value: res.assets[0].uri });
-    setWpMsg('Chat wallpaper photo updated!');
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to set a chat wallpaper.');
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.7,
+      });
+      if (res.canceled || !res.assets[0]) return;
+      await setChatWallpaper(id, { type: 'image', value: res.assets[0].uri });
+      setWpMsg('Chat wallpaper photo updated!');
+    } finally {
+      setPickerActive(false);
+    }
   };
 
   const resetWallpaper = async () => {

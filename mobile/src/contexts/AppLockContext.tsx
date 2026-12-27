@@ -78,6 +78,7 @@ interface AppLockContextValue {
   updateSettings: (patch: Partial<AppLockSettings>) => Promise<void>;
   disableAppLock: () => Promise<void>;
   lockNow: () => void;
+  setPickerActive: (active: boolean) => void;
 }
 
 const AppLockContext = createContext<AppLockContextValue>({
@@ -102,6 +103,7 @@ const AppLockContext = createContext<AppLockContextValue>({
   updateSettings: async () => {},
   disableAppLock: async () => {},
   lockNow: () => {},
+  setPickerActive: () => {},
 });
 
 export function AppLockProvider({ children }: { children: React.ReactNode }) {
@@ -113,6 +115,17 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const [isLocked, setIsLocked] = useState(false);
   const [ready, setReady] = useState(false);
   const backgroundedAtRef = useRef<number | null>(null);
+  const pickerActiveRef = useRef(false);
+  const suppressUntilRef = useRef<number>(0);
+
+  const setPickerActive = useCallback((active: boolean) => {
+    pickerActiveRef.current = active;
+    if (!active) {
+      // Keep auto-lock suppressed for 4s after returning from Gallery/Camera/Google popup
+      suppressUntilRef.current = Date.now() + 4000;
+      backgroundedAtRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -153,6 +166,12 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const sub = AppState.addEventListener('change', (nextState: AppStateStatus) => {
       if (!settings.enabled || !pinHash) return;
+
+      // Never trigger App Lock while Gallery, Camera, Document Picker, or Google popup is open
+      if (pickerActiveRef.current || Date.now() < suppressUntilRef.current) {
+        backgroundedAtRef.current = null;
+        return;
+      }
 
       if (nextState === 'background' || nextState === 'inactive') {
         backgroundedAtRef.current = Date.now();
@@ -330,6 +349,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         updateSettings,
         disableAppLock,
         lockNow,
+        setPickerActive,
       }}
     >
       {children}
