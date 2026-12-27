@@ -42,6 +42,7 @@ export function LiveKitCallView({
   }, [connState, remoteJoined]);
 
   useEffect(() => {
+    if (!serverUrl || !token) return;
     let active = true;
     const room = new Room({ adaptiveStream: false });
     roomRef.current = room;
@@ -80,17 +81,19 @@ export function LiveKitCallView({
       if (active) setRemoteJoined(true);
     });
 
+    const disconnectTimer = { id: null as ReturnType<typeof setTimeout> | null };
     room.on(RoomEvent.ParticipantDisconnected, () => {
       if (active && room.remoteParticipants.size === 0) {
         setRemoteJoined(false);
         setHasRemoteVideo(false);
         if (remoteVideoRef.current) remoteVideoRef.current.innerHTML = '';
-        // Auto-close 1s after the other person leaves the room
-        setTimeout(() => {
+        // Auto-close 1.5s after the other person leaves the room
+        if (disconnectTimer.id) clearTimeout(disconnectTimer.id);
+        disconnectTimer.id = setTimeout(() => {
           if (active && room.remoteParticipants.size === 0) {
             onEnd();
           }
-        }, 1000);
+        }, 1500);
       }
     });
 
@@ -147,7 +150,8 @@ export function LiveKitCallView({
 
     return () => {
       active = false;
-      room.disconnect();
+      if (disconnectTimer.id) clearTimeout(disconnectTimer.id);
+      room.disconnect().catch(() => {});
       roomRef.current = null;
     };
   }, [serverUrl, token, isVideo]);
