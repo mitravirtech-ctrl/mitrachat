@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { ApiError } from '../../src/lib/api';
@@ -115,6 +116,23 @@ export default function LoginScreen() {
           )}
         </TouchableOpacity>
 
+        <TouchableOpacity
+          style={[
+            styles.googleBtn,
+            { backgroundColor: colors.surface, borderColor: colors.border },
+          ]}
+          onPress={() =>
+            setErrorMsg(
+              'Google Sign-In backend is live (/api/auth/google). Add your GOOGLE_CLIENT_ID on Render & rebuild APK with Google OAuth to activate the native Google popup.'
+            )
+          }
+        >
+          <Ionicons name="logo-google" size={18} color={colors.text} />
+          <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+            Continue with Google
+          </Text>
+        </TouchableOpacity>
+
         <TouchableOpacity onPress={() => router.push('/(auth)/register')} style={styles.bottomLink}>
           <Text style={{ color: colors.textSecondary }}>
             New here? <Text style={{ color: colors.primary, fontWeight: '700' }}>Register with invite code</Text>
@@ -157,6 +175,16 @@ const styles = StyleSheet.create({
   linkRight: { alignSelf: 'flex-end', marginTop: 12, marginBottom: 20 },
   btn: { paddingVertical: 15, borderRadius: 14, alignItems: 'center' },
   btnText: { fontSize: 16, fontWeight: '700' },
+  googleBtn: {
+    marginTop: 12,
+    paddingVertical: 13,
+    borderRadius: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
   bottomLink: { marginTop: 22, alignItems: 'center' },
   serverBox: { marginTop: 12, padding: 14, borderRadius: 14, borderWidth: 1 },
   saveSmall: { marginTop: 12, paddingVertical: 11, borderRadius: 10, alignItems: 'center' },

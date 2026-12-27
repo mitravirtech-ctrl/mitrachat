@@ -413,6 +413,163 @@ router.post(
   })
 );
 
+// POST /api/auth/google (real Google ID token sign-in / invite-only sign-up)
+router.post(
+  '/google',
+  authRateLimiter,
+  asyncHandler(async (req, res) => {
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    const inviteCode = typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
+    const requestAccess = Boolean(req.body?.requestAccess);
+
+    if (!idToken) {
+      throw new HttpError(400, 'Google ID token is required.', 'MISSING_ID_TOKEN');
+    }
+
+    const googleResp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+    );
+    if (!googleResp.ok) {
+      throw new HttpError(401, 'Invalid Google token.', 'INVALID_GOOGLE_TOKEN');
+    }
+    const tokenInfo = (await googleResp.json()) as {
+      email?: string;
+      email_verified?: string | boolean;
+      name?: string;
+      aud?: string;
+    };
+
+    const allowedClientId = process.env.GOOGLE_CLIENT_ID;
+    if (allowedClientId && tokenInfo.aud !== allowedClientId) {
+      throw new HttpError(401, 'Google token audience mismatch.', 'INVALID_GOOGLE_AUDIENCE');
+    }
+
+    const email = tokenInfo.email?.toLowerCase();
+    const isVerified = tokenInfo.email_verified === true || tokenInfo.email_verified === 'true';
+    if (!email || !isVerified) {
+      throw new HttpError(400, 'Verified Google email is required.', 'EMAIL_NOT_VERIFIED');
+    }
+
+    const existing = await query<{
+      id: string;
+      role: 'owner' | 'admin' | 'user';
+      account_status: string;
+    }>('SELECT id, role, account_status FROM users WHERE LOWER(email) = $1', [email]);
+
+    let userId: string;
+    let role: 'owner' | 'admin' | 'user' = 'user';
+
+    if (existing.rows.length > 0) {
+      const u = existing.rows[0];
+      if (u.account_status === 'deactivated' || u.account_status === 'deleted' || u.account_status === 'rejected') {
+        throw new HttpError(403, 'This account is not active.', 'ACCOUNT_INACTIVE');
+      }
+      if (u.account_status === 'pending') {
+        res.status(403).json({
+          error: 'Your account is waiting for admin approval.',
+          code: 'PENDING_APPROVAL',
+        });
+        return;
+      }
+      userId = u.id;
+      role = u.role;
+    } else {
+      if (!inviteCode && !requestAccess) {
+        throw new HttpError(
+          403,
+          'MitraChat is private. Provide an invite code or request admin approval.',
+          'INVITE_REQUIRED'
+        );
+      }
+      const displayName = tokenInfo.name?.trim() || email.split('@')[0];
+      const randomPassHash = await hashPassword(generateSessionToken());
+      const handle = generateHandle(displayName);
+
+      const created = await withTransaction(async (client) => {
+        let invitedBy: string | null = null;
+        let status: 'active' | 'pending' = 'pending';
+        let invId: string | null = null;
+
+        if (inviteCode) {
+          const invRes = await client.query<{
+            id: string;
+            email: string | null;
+            created_by_user_id: string;
+            max_uses: number;
+            uses_count: number;
+            status: string;
+            expires_at: Date;
+          }>(
+            `SELECT id, email, created_by_user_id, max_uses, uses_count, status, expires_at
+             FROM invitations WHERE UPPER(code) = $1 FOR UPDATE`,
+            [inviteCode]
+          );
+          if (invRes.rows.length === 0) throw new HttpError(400, 'Invalid invitation code.', 'INVALID_INVITE');
+          const inv = invRes.rows[0];
+          if (inv.status !== 'active' || inv.uses_count >= inv.max_uses || new Date(inv.expires_at).getTime() < Date.now()) {
+            throw new HttpError(400, 'Invitation code is no longer valid.', 'INVITE_INACTIVE');
+          }
+          if (inv.email && inv.email.toLowerCase() !== email) {
+            throw new HttpError(403, 'Invitation code is locked to another email.', 'INVITE_EMAIL_MISMATCH');
+          }
+          invitedBy = inv.created_by_user_id;
+          invId = inv.id;
+          status = 'active';
+        }
+
+        const uRes = await client.query<{ id: string }>(
+          `INSERT INTO users (email, password_hash, role, account_status, email_verified, email_verified_at, invited_by_user_id)
+           VALUES ($1, $2, 'user', $3, TRUE, NOW(), $4) RETURNING id`,
+          [email, randomPassHash, status, invitedBy]
+        );
+        const uid = uRes.rows[0].id;
+        await client.query(
+          `INSERT INTO user_profiles (user_id, unique_handle, display_name) VALUES ($1, $2, $3)`,
+          [uid, handle, displayName]
+        );
+        await client.query(
+          `INSERT INTO user_presence (user_id, is_online, last_seen_at) VALUES ($1, FALSE, NOW())`,
+          [uid]
+        );
+        if (invId) {
+          await client.query(
+            `UPDATE invitations SET uses_count = uses_count + 1, used_by_user_id = $2, used_at = NOW(),
+             status = CASE WHEN uses_count + 1 >= max_uses THEN 'used' ELSE 'active' END WHERE id = $1`,
+            [invId, uid]
+          );
+        }
+        return { uid, status };
+      });
+
+      if (created.status === 'pending') {
+        res.status(201).json({
+          message: 'Google sign-up request submitted. Waiting for admin approval.',
+          accountStatus: 'pending',
+        });
+        return;
+      }
+      userId = created.uid;
+    }
+
+    const session = await createSessionForUser({
+      userId,
+      role,
+      deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : 'MitraChat Google',
+      platform: req.body?.platform === 'web' || req.body?.platform === 'ios' ? req.body.platform : 'android',
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+    const profile = await serializeUser(userId);
+
+    res.json({
+      accessToken: session.accessToken,
+      sessionId: session.sessionId,
+      expiresAt: session.expiresAt,
+      user: profile,
+    });
+  })
+);
+
 // POST /api/auth/logout
 router.post(
   '/logout',

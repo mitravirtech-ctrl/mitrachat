@@ -22,6 +22,7 @@ import { Audio } from 'expo-av';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { useSocket } from '../../src/contexts/SocketContext';
+import { useAppLock } from '../../src/contexts/AppLockContext';
 import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
 import { ChatMessage } from '../../src/types';
 
@@ -37,6 +38,26 @@ export default function ChatRoomScreen() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const { subscribe, sendTyping } = useSocket();
+  const { hasChatPin, verifyChatPin } = useAppLock();
+  const requiresChatPin = hasChatPin(conversationId);
+  const [chatUnlocked, setChatUnlocked] = useState(!requiresChatPin);
+  const [chatPinInput, setChatPinInput] = useState('');
+  const [chatPinError, setChatPinError] = useState('');
+
+  useEffect(() => {
+    setChatUnlocked(!hasChatPin(conversationId));
+  }, [conversationId, hasChatPin]);
+
+  const handleUnlockThisChat = async () => {
+    const ok = await verifyChatPin(conversationId, chatPinInput);
+    if (ok) {
+      setChatUnlocked(true);
+      setChatPinInput('');
+      setChatPinError('');
+    } else {
+      setChatPinError('Wrong password for this chat.');
+    }
+  };
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -341,6 +362,52 @@ export default function ChatRoomScreen() {
       Alert.alert('Delete failed', err instanceof Error ? err.message : 'Unable to delete.');
     }
   };
+
+  if (!chatUnlocked) {
+    return (
+      <View style={[styles.container, styles.center, { backgroundColor: colors.background, padding: 28, gap: 14 }]}>
+        <View style={{ width: 76, height: 76, borderRadius: 38, backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="lock-closed" size={34} color={colors.primary} />
+        </View>
+        <Text style={{ color: colors.text, fontSize: 22, fontWeight: '800' }}>Chat Locked</Text>
+        <Text style={{ color: colors.textSecondary, fontSize: 13, textAlign: 'center' }}>
+          Enter the unique password for {title || 'this chat'} to view messages.
+        </Text>
+        <TextInput
+          style={{
+            width: '100%',
+            borderWidth: 1,
+            borderColor: chatPinError ? colors.danger : colors.border,
+            backgroundColor: colors.surface,
+            color: colors.text,
+            borderRadius: 12,
+            paddingHorizontal: 14,
+            paddingVertical: 13,
+            fontSize: 16,
+            textAlign: 'center',
+          }}
+          value={chatPinInput}
+          onChangeText={(t) => {
+            setChatPinInput(t);
+            setChatPinError('');
+          }}
+          placeholder="Enter chat password"
+          placeholderTextColor={colors.textMuted}
+          secureTextEntry
+          autoCapitalize="none"
+        />
+        {chatPinError ? (
+          <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>{chatPinError}</Text>
+        ) : null}
+        <TouchableOpacity
+          style={{ width: '100%', backgroundColor: colors.primary, paddingVertical: 14, borderRadius: 12, alignItems: 'center' }}
+          onPress={handleUnlockThisChat}
+        >
+          <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Unlock Chat</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView

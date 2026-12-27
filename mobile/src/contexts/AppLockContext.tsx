@@ -8,6 +8,7 @@ import * as Crypto from 'expo-crypto';
 const SETTINGS_KEY = 'mitrachat_applock_settings';
 const PIN_HASH_KEY = 'mitrachat_applock_pin_hash';
 const SECRET_CODE_HASH_KEY = 'mitrachat_secret_code_hash';
+const CHAT_PINS_KEY = 'mitrachat_per_chat_pin_hashes';
 
 export interface AppLockSettings {
   enabled: boolean;
@@ -65,6 +66,11 @@ interface AppLockContextValue {
   setPin: (pin: string) => Promise<void>;
   setSecretCode: (code: string) => Promise<void>;
   matchesSecretCode: (input: string) => Promise<boolean>;
+  setChatPin: (conversationId: string, pin: string) => Promise<void>;
+  removeChatPin: (conversationId: string) => Promise<void>;
+  hasChatPin: (conversationId: string) => boolean;
+  verifyChatPin: (conversationId: string, pin: string) => Promise<boolean>;
+  findConversationByPin: (input: string) => Promise<string | null>;
   verifyPin: (pin: string) => Promise<boolean>;
   unlockWithPin: (pin: string) => Promise<boolean>;
   unlockWithBiometrics: (promptMessage?: string) => Promise<boolean>;
@@ -84,6 +90,11 @@ const AppLockContext = createContext<AppLockContextValue>({
   setPin: async () => {},
   setSecretCode: async () => {},
   matchesSecretCode: async () => false,
+  setChatPin: async () => {},
+  removeChatPin: async () => {},
+  hasChatPin: () => false,
+  verifyChatPin: async () => false,
+  findConversationByPin: async () => null,
   verifyPin: async () => false,
   unlockWithPin: async () => false,
   unlockWithBiometrics: async () => false,
@@ -97,6 +108,7 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppLockSettings>(DEFAULT_SETTINGS);
   const [pinHash, setPinHash] = useState<string | null>(null);
   const [secretCodeHash, setSecretCodeHash] = useState<string | null>(null);
+  const [chatPinHashes, setChatPinHashes] = useState<Record<string, string>>({});
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [isLocked, setIsLocked] = useState(false);
   const [ready, setReady] = useState(false);
@@ -105,10 +117,11 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const [rawSettings, storedHash, storedSecret, hasHw, enrolled] = await Promise.all([
+        const [rawSettings, storedHash, storedSecret, rawChatPins, hasHw, enrolled] = await Promise.all([
           AsyncStorage.getItem(SETTINGS_KEY),
           secureGet(PIN_HASH_KEY),
           secureGet(SECRET_CODE_HASH_KEY),
+          secureGet(CHAT_PINS_KEY),
           Platform.OS === 'web' ? Promise.resolve(false) : LocalAuthentication.hasHardwareAsync().catch(() => false),
           Platform.OS === 'web' ? Promise.resolve(false) : LocalAuthentication.isEnrolledAsync().catch(() => false),
         ]);
@@ -120,6 +133,13 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         setSettings(parsed);
         setPinHash(storedHash);
         setSecretCodeHash(storedSecret);
+        if (rawChatPins) {
+          try {
+            setChatPinHashes(JSON.parse(rawChatPins));
+          } catch {
+            setChatPinHashes({});
+          }
+        }
         setBiometricAvailable(Boolean(hasHw && enrolled));
         if (parsed.enabled && storedHash) {
           setIsLocked(true);
@@ -182,6 +202,43 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
     }
     return false;
   }, [secretCodeHash, pinHash]);
+
+  const setChatPin = useCallback(async (conversationId: string, pin: string) => {
+    const cleaned = pin.trim();
+    if (!cleaned) return;
+    const digest = await hashSecretCode(`${conversationId}:${cleaned}`);
+    const next = { ...chatPinHashes, [conversationId]: digest };
+    setChatPinHashes(next);
+    await secureSet(CHAT_PINS_KEY, JSON.stringify(next));
+  }, [chatPinHashes]);
+
+  const removeChatPin = useCallback(async (conversationId: string) => {
+    const next = { ...chatPinHashes };
+    delete next[conversationId];
+    setChatPinHashes(next);
+    await secureSet(CHAT_PINS_KEY, JSON.stringify(next));
+  }, [chatPinHashes]);
+
+  const hasChatPin = useCallback((conversationId: string) => {
+    return Boolean(chatPinHashes[conversationId]);
+  }, [chatPinHashes]);
+
+  const verifyChatPin = useCallback(async (conversationId: string, pin: string) => {
+    const stored = chatPinHashes[conversationId];
+    if (!stored) return true;
+    const digest = await hashSecretCode(`${conversationId}:${pin.trim()}`);
+    return digest === stored;
+  }, [chatPinHashes]);
+
+  const findConversationByPin = useCallback(async (input: string) => {
+    const cleaned = input.trim();
+    if (cleaned.length < 3) return null;
+    for (const [convId, stored] of Object.entries(chatPinHashes)) {
+      const digest = await hashSecretCode(`${convId}:${cleaned}`);
+      if (digest === stored) return convId;
+    }
+    return null;
+  }, [chatPinHashes]);
 
   const verifyPin = useCallback(async (pin: string) => {
     if (!pinHash) return false;
@@ -261,6 +318,11 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         setPin,
         setSecretCode,
         matchesSecretCode,
+        setChatPin,
+        removeChatPin,
+        hasChatPin,
+        verifyChatPin,
+        findConversationByPin,
         verifyPin,
         unlockWithPin,
         unlockWithBiometrics,

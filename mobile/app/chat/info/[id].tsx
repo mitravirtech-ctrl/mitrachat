@@ -1,19 +1,44 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, FlatList, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from '../../../src/components/Avatar';
 import { useAuth } from '../../../src/contexts/AuthContext';
 import { useTheme } from '../../../src/contexts/ThemeContext';
+import { useAppLock } from '../../../src/contexts/AppLockContext';
 import { apiRequest } from '../../../src/lib/api';
 
 export default function ChatInfoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user } = useAuth();
   const { colors } = useTheme();
+  const { hasChatPin, setChatPin, removeChatPin } = useAppLock();
   const [info, setInfo] = useState<any>(null);
   const [members, setMembers] = useState<any[]>([]);
   const [isLocked, setIsLocked] = useState(false);
+  const [customPin, setCustomPin] = useState('');
+  const [pinSavedMsg, setPinSavedMsg] = useState('');
+  const chatHasPassword = hasChatPin(id);
+
+  const handleSaveChatPin = async () => {
+    const cleaned = customPin.trim();
+    if (cleaned.length < 3) {
+      setPinSavedMsg('Password must be at least 3 characters (PIN or word).');
+      return;
+    }
+    await setChatPin(id, cleaned);
+    if (!isLocked) {
+      setIsLocked(true);
+      await apiRequest('POST', `/api/conversations/${id}/lock`, { locked: true }).catch(() => {});
+    }
+    setCustomPin('');
+    setPinSavedMsg('Unique password saved & chat hidden! Type it in Chats search to open directly.');
+  };
+
+  const handleRemoveChatPin = async () => {
+    await removeChatPin(id);
+    setPinSavedMsg('Unique password removed for this chat.');
+  };
 
   useEffect(() => {
     apiRequest('GET', `/api/conversations/${id}`)
@@ -70,15 +95,62 @@ export default function ChatInfoScreen() {
         </Text>
       </View>
 
-      <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-        <Ionicons name={isLocked ? 'lock-closed' : 'lock-open-outline'} size={22} color={colors.primary} />
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Lock / Hide Chat</Text>
-          <Text style={{ color: colors.textMuted, fontSize: 12 }}>
-            Keep this chat hidden inside Locked Chats
-          </Text>
+      <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Ionicons name={isLocked ? 'lock-closed' : 'lock-open-outline'} size={22} color={colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>Lock / Hide Chat</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+              Hide this chat from the main list
+            </Text>
+          </View>
+          <Switch value={isLocked} onValueChange={toggleChatLock} trackColor={{ true: colors.primary }} />
         </View>
-        <Switch value={isLocked} onValueChange={toggleChatLock} trackColor={{ true: colors.primary }} />
+
+        <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginVertical: 4 }} />
+        <Text style={{ color: colors.text, fontSize: 13, fontWeight: '700' }}>
+          {chatHasPassword ? 'Change This Chat\'s Password' : 'Set Unique Password for This Chat'}
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+          <TextInput
+            style={{
+              flex: 1,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.inputBg,
+              color: colors.text,
+              borderRadius: 10,
+              paddingHorizontal: 12,
+              paddingVertical: 9,
+              fontSize: 14,
+            }}
+            value={customPin}
+            onChangeText={(t) => {
+              setCustomPin(t);
+              setPinSavedMsg('');
+            }}
+            placeholder="e.g. 1234 or secret word"
+            placeholderTextColor={colors.textMuted}
+            secureTextEntry
+            autoCapitalize="none"
+          />
+          <TouchableOpacity
+            style={{ backgroundColor: colors.primary, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10 }}
+            onPress={handleSaveChatPin}
+          >
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Save</Text>
+          </TouchableOpacity>
+        </View>
+        {chatHasPassword ? (
+          <TouchableOpacity onPress={handleRemoveChatPin}>
+            <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '600' }}>
+              Remove this chat&apos;s unique password
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+        {pinSavedMsg ? (
+          <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>{pinSavedMsg}</Text>
+        ) : null}
       </View>
 
       <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>MEMBERS</Text>

@@ -40,6 +40,7 @@ export default function ChatsScreen() {
     settings: lockSettings,
     authenticateForSensitiveAction,
     matchesSecretCode,
+    findConversationByPin,
   } = useAppLock();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [lockedCount, setLockedCount] = useState(0);
@@ -49,10 +50,18 @@ export default function ChatsScreen() {
 
   const handleSearchChange = async (t: string) => {
     setQueryText(t);
-    if (t.trim().length >= 3 && (await matchesSecretCode(t))) {
-      setQueryText('');
-      router.push('/locked-chats');
-      return;
+    if (t.trim().length >= 3) {
+      const matchedConvId = await findConversationByPin(t);
+      if (matchedConvId) {
+        setQueryText('');
+        router.push({ pathname: '/chat/[id]', params: { id: matchedConvId } });
+        return;
+      }
+      if (await matchesSecretCode(t)) {
+        setQueryText('');
+        router.push('/locked-chats');
+        return;
+      }
     }
     loadChats(t);
   };
