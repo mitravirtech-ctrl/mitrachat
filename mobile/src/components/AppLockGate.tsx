@@ -18,8 +18,6 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
     }
   }, [isLocked, settings.biometricEnabled, biometricAvailable, unlockWithBiometrics]);
 
-  if (!isLocked) return <>{children}</>;
-
   const handlePress = async (key: string) => {
     setError('');
     if (key === 'bio') {
@@ -47,63 +45,88 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={styles.header}>
-        <View style={[styles.iconCircle, { backgroundColor: colors.primaryLight }]}>
-          <Ionicons name="lock-closed" size={38} color={colors.primary} />
-        </View>
-        <Text style={[styles.title, { color: colors.text }]}>MitraChat Locked</Text>
-        <Text style={[styles.sub, { color: colors.textSecondary }]}>Enter your 4-digit PIN to unlock</Text>
+    <View style={{ flex: 1 }}>
+      {/* Always keep children mounted so locking/unlocking NEVER causes a white screen */}
+      {children}
 
-        <View style={styles.dots}>
-          {[0, 1, 2, 3].map((i) => (
-            <View
-              key={i}
-              style={[
-                styles.dot,
-                {
-                  borderColor: error ? colors.danger : colors.primary,
-                  backgroundColor: i < pin.length ? (error ? colors.danger : colors.primary) : 'transparent',
-                },
-              ]}
-            />
-          ))}
-        </View>
-        {error ? <Text style={[styles.error, { color: colors.danger }]}>{error}</Text> : <View style={{ height: 20 }} />}
-      </View>
+      {isLocked ? (
+        <View style={[styles.overlay, { backgroundColor: colors.background }]}>
+          <SafeAreaView style={styles.container}>
+            <View style={styles.header}>
+              <View style={[styles.iconCircle, { backgroundColor: colors.primaryLight }]}>
+                <Ionicons name="lock-closed" size={38} color={colors.primary} />
+              </View>
+              <Text style={[styles.title, { color: colors.text }]}>MitraChat Locked</Text>
+              <Text style={[styles.sub, { color: colors.textSecondary }]}>Enter your 4-digit PIN to unlock</Text>
 
-      <View style={styles.pad}>
-        {KEYS.map((k) => {
-          const isBio = k === 'bio';
-          const isDel = k === 'del';
-          const hidden = isBio && (!biometricAvailable || !settings.biometricEnabled);
-          return (
-            <TouchableOpacity
-              key={k}
-              disabled={hidden}
-              onPress={() => handlePress(k)}
-              style={[
-                styles.key,
-                { backgroundColor: isBio || isDel ? 'transparent' : colors.surface, borderColor: isBio || isDel ? 'transparent' : colors.border },
-                hidden && { opacity: 0 },
-              ]}
-            >
-              {isBio ? (
-                <Ionicons name="finger-print" size={30} color={colors.primary} />
-              ) : isDel ? (
-                <Ionicons name="backspace-outline" size={26} color={colors.text} />
+              <View style={styles.dots}>
+                {[0, 1, 2, 3].map((i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.dot,
+                      {
+                        borderColor: error ? colors.danger : colors.primary,
+                        backgroundColor: i < pin.length ? (error ? colors.danger : colors.primary) : 'transparent',
+                      },
+                    ]}
+                  />
+                ))}
+              </View>
+              {error ? (
+                <Text style={[styles.error, { color: colors.danger }]}>{error}</Text>
               ) : (
-                <Text style={[styles.keyText, { color: colors.text }]}>{k}</Text>
+                <View style={{ height: 20 }} />
               )}
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    </SafeAreaView>
+            </View>
+
+            <View style={styles.pad}>
+              {KEYS.map((k) => {
+                const isBio = k === 'bio';
+                const isDel = k === 'del';
+                const hidden = isBio && (!biometricAvailable || !settings.biometricEnabled);
+                return (
+                  <TouchableOpacity
+                    key={k}
+                    disabled={hidden}
+                    onPress={() => handlePress(k)}
+                    style={[
+                      styles.key,
+                      {
+                        backgroundColor: isBio || isDel ? 'transparent' : colors.surface,
+                        borderColor: isBio || isDel ? 'transparent' : colors.border,
+                      },
+                      hidden && { opacity: 0 },
+                    ]}
+                  >
+                    {isBio ? (
+                      <Ionicons name="finger-print" size={30} color={colors.primary} />
+                    ) : isDel ? (
+                      <Ionicons name="backspace-outline" size={26} color={colors.text} />
+                    ) : (
+                      <Text style={[styles.keyText, { color: colors.text }]}>{k}</Text>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </SafeAreaView>
+        </View>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  overlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 9999,
+    elevation: 9999,
+  },
   container: { flex: 1, justifyContent: 'space-between', padding: 24 },
   header: { alignItems: 'center', marginTop: 64 },
   iconCircle: { width: 82, height: 82, borderRadius: 41, alignItems: 'center', justifyContent: 'center', marginBottom: 18 },
