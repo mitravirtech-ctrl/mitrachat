@@ -166,6 +166,47 @@ export default function ChatInfoScreen() {
     ]);
   };
 
+  const handleClearChat = () => {
+    Alert.alert('Clear Chat', 'Delete all messages in this chat for you?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Clear Chat',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await apiRequest('POST', `/api/conversations/${id}/clear`, {});
+            Alert.alert('Cleared', 'All messages cleared for you.');
+            router.back();
+          } catch (err) {
+            Alert.alert('Error', err instanceof Error ? err.message : 'Unable to clear chat.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleDeleteChat = () => {
+    Alert.alert(
+      'Delete Chat',
+      'Delete this entire chat from your list? The other person will keep their copy.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete Chat',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiRequest('DELETE', `/api/conversations/${id}`);
+              router.replace('/(tabs)/chats');
+            } catch (err) {
+              Alert.alert('Error', err instanceof Error ? err.message : 'Unable to delete chat.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const leaveGroup = async () => {
     await apiRequest('DELETE', `/api/conversations/${id}/members/${user?.id}`);
     router.replace('/(tabs)/chats');
@@ -340,6 +381,22 @@ export default function ChatInfoScreen() {
           ) : null}
         </View>
       ))}
+
+      <View style={{ marginHorizontal: 14, marginTop: 18, gap: 10 }}>
+        <TouchableOpacity
+          style={[styles.leaveBtn, { margin: 0, borderWidth: 1, borderColor: colors.danger, backgroundColor: 'transparent' }]}
+          onPress={handleClearChat}
+        >
+          <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 15 }}>Clear Chat Messages</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.leaveBtn, { margin: 0, backgroundColor: colors.danger }]}
+          onPress={handleDeleteChat}
+        >
+          <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 15 }}>Delete Entire Chat</Text>
+        </TouchableOpacity>
+      </View>
 
       {info?.type === 'group' ? (
         <TouchableOpacity style={[styles.leaveBtn, { backgroundColor: colors.danger }]} onPress={leaveGroup}>

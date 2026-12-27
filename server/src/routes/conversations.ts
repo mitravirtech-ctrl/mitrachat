@@ -57,6 +57,11 @@ router.get(
                   AND m.sender_id <> $1
                   AND m.deleted_at IS NULL
                   AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
+                  AND (cm.cleared_at IS NULL OR m.created_at > cm.cleared_at)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM deleted_messages dm
+                    WHERE dm.message_id = m.id AND dm.user_id = $1
+                  )
               ) AS unread_count,
               peer_u.id AS peer_id,
               COALESCE(peer_nick.nickname, peer_p.display_name) AS peer_display_name,
@@ -70,6 +75,11 @@ router.get(
        FROM conversation_members cm
        JOIN conversations c ON c.id = cm.conversation_id
        LEFT JOIN messages lm ON lm.id = c.last_message_id
+         AND (cm.cleared_at IS NULL OR lm.created_at > cm.cleared_at)
+         AND NOT EXISTS (
+           SELECT 1 FROM deleted_messages dm
+           WHERE dm.message_id = lm.id AND dm.user_id = $1
+         )
        LEFT JOIN LATERAL (
          SELECT cm2.user_id
          FROM conversation_members cm2
@@ -432,6 +442,46 @@ router.post(
       [convId, userId]
     );
     res.status(201).json({ message: 'Member added to group.' });
+  })
+);
+
+// POST /api/conversations/:id/clear (clear all messages for current user only)
+router.post(
+  '/:id/clear',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.id;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not a member of this conversation.', 'FORBIDDEN');
+    }
+    await query(
+      `UPDATE conversation_members
+       SET cleared_at = NOW(), last_read_at = NOW()
+       WHERE conversation_id = $1 AND user_id = $2`,
+      [convId, req.user!.id]
+    );
+    res.json({ ok: true, message: 'Chat cleared.' });
+  })
+);
+
+// DELETE /api/conversations/:id (clear & delete chat from current user's list)
+router.delete(
+  '/:id',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.id;
+    const memberRes = await query(
+      `SELECT 1 FROM conversation_members WHERE conversation_id = $1 AND user_id = $2`,
+      [convId, req.user!.id]
+    );
+    if (memberRes.rows.length === 0) {
+      throw new HttpError(404, 'Conversation not found.', 'NOT_FOUND');
+    }
+    await query(
+      `UPDATE conversation_members
+       SET cleared_at = NOW(), last_read_at = NOW(), left_at = NOW()
+       WHERE conversation_id = $1 AND user_id = $2`,
+      [convId, req.user!.id]
+    );
+    res.json({ ok: true, message: 'Chat deleted.' });
   })
 );
 

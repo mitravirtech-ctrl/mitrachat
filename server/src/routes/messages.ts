@@ -127,7 +127,7 @@ router.get(
 
     const limit = Math.min(Math.max(Number(req.query.limit) || 40, 1), 100);
     const before = typeof req.query.before === 'string' ? req.query.before : null;
-    const params: unknown[] = [convId, limit + 1];
+    const params: unknown[] = [convId, limit + 1, req.user!.id];
     let beforeClause = '';
     if (before) {
       params.push(before);
@@ -141,10 +141,18 @@ router.get(
               rm.deleted_at AS reply_preview_deleted,
               rp.display_name AS reply_preview_sender
        FROM messages m
+       JOIN conversation_members viewer_cm
+         ON viewer_cm.conversation_id = m.conversation_id AND viewer_cm.user_id = $3
        LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
        LEFT JOIN messages rm ON rm.id = m.reply_to_message_id
        LEFT JOIN user_profiles rp ON rp.user_id = rm.sender_id
-       WHERE m.conversation_id = $1 ${beforeClause}
+       WHERE m.conversation_id = $1
+         AND (viewer_cm.cleared_at IS NULL OR m.created_at > viewer_cm.cleared_at)
+         AND NOT EXISTS (
+           SELECT 1 FROM deleted_messages dm
+           WHERE dm.message_id = m.id AND dm.user_id = $3
+         )
+         ${beforeClause}
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT $2`,
       params
@@ -346,7 +354,91 @@ router.patch(
   })
 );
 
-// DELETE /api/messages/:id (soft delete own message)
+// POST /api/messages/bulk-delete (WhatsApp-style multi-select delete: 'me' or 'everyone')
+router.post(
+  '/bulk-delete',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      messageIds: z.array(z.string().uuid()).min(1).max(100),
+      scope: z.enum(['me', 'everyone']).default('me'),
+    });
+    const { messageIds, scope } = schema.parse(req.body);
+    const userId = req.user!.id;
+
+    if (scope === 'me') {
+      await query(
+        `INSERT INTO deleted_messages (message_id, user_id)
+         SELECT m.id, $2
+         FROM messages m
+         JOIN conversation_members cm ON cm.conversation_id = m.conversation_id AND cm.user_id = $2
+         WHERE m.id = ANY($1::uuid[])
+         ON CONFLICT (message_id, user_id) DO NOTHING`,
+        [messageIds, userId]
+      );
+      res.json({ deletedIds: messageIds, scope: 'me' });
+      return;
+    }
+
+    // scope === 'everyone': only delete messages owned by current user
+    const deletedRes = await query<{ id: string; conversation_id: string }>(
+      `UPDATE messages
+       SET deleted_at = NOW(), body = ''
+       WHERE id = ANY($1::uuid[]) AND sender_id = $2
+       RETURNING id, conversation_id`,
+      [messageIds, userId]
+    );
+
+    const byConv = new Map<string, string[]>();
+    for (const row of deletedRes.rows) {
+      const list = byConv.get(row.conversation_id) ?? [];
+      list.push(row.id);
+      byConv.set(row.conversation_id, list);
+    }
+
+    for (const [convId, ids] of byConv.entries()) {
+      const membersRes = await query<{ user_id: string }>(
+        `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+        [convId]
+      );
+      const memberIds = membersRes.rows.map((r) => r.user_id);
+      for (const messageId of ids) {
+        emitToUsers(memberIds, {
+          type: 'message:deleted',
+          conversationId: convId,
+          messageId,
+        });
+      }
+    }
+
+    res.json({ deletedIds: deletedRes.rows.map((r) => r.id), scope: 'everyone' });
+  })
+);
+
+// POST /api/messages/:id/delete-for-me (hide a message only for current user)
+router.post(
+  '/:id/delete-for-me',
+  asyncHandler(async (req, res) => {
+    const msgRes = await query<{ conversation_id: string }>(
+      'SELECT conversation_id FROM messages WHERE id = $1',
+      [req.params.id]
+    );
+    if (msgRes.rows.length === 0) {
+      throw new HttpError(404, 'Message not found.', 'NOT_FOUND');
+    }
+    if (!(await isConversationMember(msgRes.rows[0].conversation_id, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+    await query(
+      `INSERT INTO deleted_messages (message_id, user_id)
+       VALUES ($1, $2)
+       ON CONFLICT (message_id, user_id) DO NOTHING`,
+      [req.params.id, req.user!.id]
+    );
+    res.json({ id: req.params.id, deletedForMe: true });
+  })
+);
+
+// DELETE /api/messages/:id (soft delete own message for everyone)
 router.delete(
   '/:id',
   asyncHandler(async (req, res) => {

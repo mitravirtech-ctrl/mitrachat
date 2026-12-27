@@ -86,11 +86,11 @@ export default function ChatsScreen() {
     if (ok) router.push('/locked-chats');
   };
 
-  const lockChat = (item: ConversationSummary) => {
-    Alert.alert('Lock & Hide Chat', `Hide "${item.title}" in Locked Chats?`, [
+  const openChatOptions = (item: ConversationSummary) => {
+    Alert.alert(item.title, 'Choose an action for this chat:', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Lock Chat',
+        text: 'Lock & Hide',
         onPress: async () => {
           try {
             await apiRequest('POST', `/api/conversations/${item.id}/lock`, { locked: true });
@@ -98,6 +98,51 @@ export default function ChatsScreen() {
           } catch (err) {
             Alert.alert('Error', err instanceof Error ? err.message : 'Unable to lock chat.');
           }
+        },
+      },
+      {
+        text: 'Clear Messages',
+        onPress: () => {
+          Alert.alert('Clear Chat', `Clear all messages in "${item.title}" for you?`, [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Clear',
+              style: 'destructive',
+              onPress: async () => {
+                try {
+                  await apiRequest('POST', `/api/conversations/${item.id}/clear`, {});
+                  loadChats();
+                } catch (err) {
+                  Alert.alert('Error', err instanceof Error ? err.message : 'Unable to clear chat.');
+                }
+              },
+            },
+          ]);
+        },
+      },
+      {
+        text: 'Delete Chat',
+        style: 'destructive',
+        onPress: () => {
+          Alert.alert(
+            'Delete Chat',
+            `Delete "${item.title}" from your chat list? The other person's copy will not be deleted.`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Delete',
+                style: 'destructive',
+                onPress: async () => {
+                  try {
+                    await apiRequest('DELETE', `/api/conversations/${item.id}`);
+                    loadChats();
+                  } catch (err) {
+                    Alert.alert('Error', err instanceof Error ? err.message : 'Unable to delete chat.');
+                  }
+                },
+              },
+            ]
+          );
         },
       },
     ]);
@@ -249,7 +294,7 @@ export default function ChatsScreen() {
                   params: { id: item.id, title: item.title, type: item.type },
                 })
               }
-              onLongPress={() => lockChat(item)}
+              onLongPress={() => openChatOptions(item)}
             >
               <Avatar name={item.title} uri={item.avatarUrl} size={52} online={item.peer?.isOnline} />
               <View style={styles.meta}>

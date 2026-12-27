@@ -414,13 +414,25 @@ export default function ChatRoomScreen() {
     }
   };
 
-  const handleDelete = async (messageId: string) => {
+  const handleDeleteForEveryone = async (messageId: string) => {
     setSelectedMsg(null);
     try {
       await apiRequest('DELETE', `/api/messages/${messageId}`);
-      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, deleted: true, body: '', attachments: [] } : m)));
+      setMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, deleted: true, body: '', attachments: [] } : m))
+      );
     } catch (err) {
       Alert.alert('Delete failed', err instanceof Error ? err.message : 'Unable to delete.');
+    }
+  };
+
+  const handleDeleteForMe = async (messageId: string) => {
+    setSelectedMsg(null);
+    try {
+      await apiRequest('POST', `/api/messages/${messageId}/delete-for-me`, {});
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+    } catch (err) {
+      Alert.alert('Delete failed', err instanceof Error ? err.message : 'Unable to delete message.');
     }
   };
 
@@ -702,10 +714,17 @@ export default function ChatRoomScreen() {
                 <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Edit</Text>
               </TouchableOpacity>
             ) : null}
+            <TouchableOpacity style={styles.sheetItem} onPress={() => selectedMsg && handleDeleteForMe(selectedMsg.id)}>
+              <Ionicons name="trash-outline" size={20} color={colors.danger} />
+              <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '600' }}>Delete for me</Text>
+            </TouchableOpacity>
             {selectedMsg?.senderId === user?.id ? (
-              <TouchableOpacity style={styles.sheetItem} onPress={() => selectedMsg && handleDelete(selectedMsg.id)}>
-                <Ionicons name="trash-outline" size={20} color={colors.danger} />
-                <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '600' }}>Delete</Text>
+              <TouchableOpacity
+                style={styles.sheetItem}
+                onPress={() => selectedMsg && handleDeleteForEveryone(selectedMsg.id)}
+              >
+                <Ionicons name="trash" size={20} color={colors.danger} />
+                <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Delete for everyone</Text>
               </TouchableOpacity>
             ) : null}
           </View>
