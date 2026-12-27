@@ -31,12 +31,7 @@ export default function ProfileScreen() {
     }
   };
 
-  const handleChangeAvatar = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to update your profile picture.');
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
+  const uploadAvatarAsset = async (asset: ImagePicker.ImagePickerAsset) => {
     setSaving(true);
     try {
       const signed = await apiRequest<{ uploadUrl: string; objectKey: string }>(
@@ -53,6 +48,41 @@ export default function ProfileScreen() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const pickFromGallery = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo access to update your profile picture.');
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets[0]) {
+      await uploadAvatarAsset(result.assets[0]);
+    }
+  };
+
+  const takePhoto = async () => {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) return Alert.alert('Permission needed', 'Allow camera access to take a profile photo.');
+    const result = await ImagePicker.launchCameraAsync({
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets[0]) {
+      await uploadAvatarAsset(result.assets[0]);
+    }
+  };
+
+  const handleChangeAvatar = async () => {
+    Alert.alert('Profile Photo (Crop & Edit)', 'Choose how to set your profile photo:', [
+      { text: 'Take Photo', onPress: () => takePhoto() },
+      { text: 'Choose from Gallery', onPress: () => pickFromGallery() },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   };
 
   return (

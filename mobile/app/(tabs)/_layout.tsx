@@ -1,8 +1,10 @@
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
-import { Tabs } from 'expo-router';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Tabs, router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../src/contexts/ThemeContext';
+import { useAuth } from '../../src/contexts/AuthContext';
+import { Avatar } from '../../src/components/Avatar';
 
 function TabIcon({
   name,
@@ -26,6 +28,7 @@ function TabIcon({
 
 export default function TabsLayout() {
   const { colors, isDark } = useTheme();
+  const { user } = useAuth();
   return (
     <Tabs
       screenOptions={{
@@ -50,12 +53,16 @@ export default function TabsLayout() {
         name="chats"
         options={{
           title: 'Chats',
-          headerTitle: 'MitraChat',
-          headerTitleStyle: {
-            fontWeight: '800',
-            fontSize: 24,
-            color: colors.primary,
-          },
+          headerTitle: () => (
+            <TouchableOpacity
+              style={styles.brandRow}
+              activeOpacity={0.75}
+              onPress={() => router.push('/profile')}
+            >
+              <Avatar name={user?.displayName || 'M'} uri={user?.avatarUrl} size={32} />
+              <Text style={[styles.brandText, { color: colors.primary }]}>MitraChat</Text>
+            </TouchableOpacity>
+          ),
           tabBarIcon: ({ color, focused }) => (
             <TabIcon
               name="chatbubble-ellipses-outline"
@@ -123,5 +130,14 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  brandText: {
+    fontWeight: '800',
+    fontSize: 22,
   },
 });
