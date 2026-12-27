@@ -24,6 +24,7 @@ export default function ChatInfoScreen() {
   const [customName, setCustomName] = useState('');
   const [nameSavedMsg, setNameSavedMsg] = useState('');
   const [wpMsg, setWpMsg] = useState('');
+  const [showSecretLock, setShowSecretLock] = useState(false);
   const chatHasPassword = hasChatPin(id);
   const peerMember = info?.type === 'direct' ? members.find((m) => m.id !== user?.id) : null;
 
@@ -217,13 +218,17 @@ export default function ChatInfoScreen() {
       style={[styles.container, { backgroundColor: colors.background }]}
       contentContainerStyle={{ paddingBottom: 40 }}
     >
-      <View style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+      <TouchableOpacity
+        activeOpacity={0.9}
+        onLongPress={() => setShowSecretLock((v) => !v)}
+        style={[styles.header, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}
+      >
         <Avatar name={info?.title || 'Chat'} size={68} />
         <Text style={[styles.title, { color: colors.text }]}>{info?.title || 'Direct Chat'}</Text>
         <Text style={{ color: colors.textSecondary, fontSize: 13 }}>
           {info?.type === 'group' ? `${members.length} members` : 'Private 1:1 conversation'}
         </Text>
-      </View>
+      </TouchableOpacity>
 
       <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
         <Text style={{ color: colors.text, fontWeight: '700', fontSize: 15 }}>
@@ -304,6 +309,7 @@ export default function ChatInfoScreen() {
         </View>
       ) : null}
 
+      {showSecretLock ? (
       <View style={[styles.lockCard, { backgroundColor: colors.surface, borderColor: colors.border, flexDirection: 'column', alignItems: 'stretch' }]}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Ionicons name={isLocked ? 'lock-closed' : 'lock-open-outline'} size={22} color={colors.primary} />
@@ -361,6 +367,7 @@ export default function ChatInfoScreen() {
           <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>{pinSavedMsg}</Text>
         ) : null}
       </View>
+      ) : null}
 
       <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>MEMBERS</Text>
       {members.map((item) => (
@@ -383,6 +390,17 @@ export default function ChatInfoScreen() {
       ))}
 
       <View style={{ marginHorizontal: 14, marginTop: 18, gap: 10 }}>
+        {peerMember ? (
+          <TouchableOpacity
+            style={[styles.leaveBtn, { margin: 0, borderWidth: 1, borderColor: colors.danger, backgroundColor: 'transparent' }]}
+            onPress={() => blockUser(peerMember.id, peerMember.displayName)}
+          >
+            <Text style={{ color: colors.danger, fontWeight: '700', fontSize: 15 }}>
+              Block {peerMember.displayName}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+
         <TouchableOpacity
           style={[styles.leaveBtn, { margin: 0, borderWidth: 1, borderColor: colors.danger, backgroundColor: 'transparent' }]}
           onPress={handleClearChat}
