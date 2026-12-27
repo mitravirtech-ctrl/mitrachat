@@ -157,6 +157,18 @@ router.post(
         'INVITE_REQUIRED'
       );
     }
+    if (!hasInviteCode && data.requestAccess) {
+      const setting = await query<{ value: boolean }>(
+        `SELECT value FROM app_settings WHERE key = 'allow_registration_requests'`
+      ).catch(() => ({ rows: [] as Array<{ value: boolean }> }));
+      if (setting.rows.length > 0 && setting.rows[0].value === false) {
+        throw new HttpError(
+          403,
+          'New registration requests are currently turned OFF by the admin. Use an invite code instead.',
+          'REQUESTS_CLOSED'
+        );
+      }
+    }
 
     const result = await withTransaction(async (client) => {
       let invitedByUserId: string | null = null;
@@ -480,6 +492,18 @@ router.post(
           'MitraChat is private. Provide an invite code or request admin approval.',
           'INVITE_REQUIRED'
         );
+      }
+      if (!inviteCode) {
+        const setting = await query<{ value: boolean }>(
+          `SELECT value FROM app_settings WHERE key = 'allow_google_signup'`
+        ).catch(() => ({ rows: [] as Array<{ value: boolean }> }));
+        if (setting.rows.length > 0 && setting.rows[0].value === false) {
+          throw new HttpError(
+            403,
+            'New Google sign-ups are currently turned OFF by the admin.',
+            'GOOGLE_SIGNUP_CLOSED'
+          );
+        }
       }
       const displayName = tokenInfo.name?.trim() || email.split('@')[0];
       const randomPassHash = await hashPassword(generateSessionToken());

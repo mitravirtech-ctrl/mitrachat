@@ -7,6 +7,52 @@ const router = Router();
 
 router.use(authenticate, requireActive, requireAdmin);
 
+// GET /api/admin/settings
+router.get(
+  '/settings',
+  asyncHandler(async (_req, res) => {
+    const rows = await query<{ key: string; value: boolean }>(`SELECT key, value FROM app_settings`);
+    const map: Record<string, boolean> = {};
+    for (const r of rows.rows) map[r.key] = Boolean(r.value);
+    res.json({
+      allowRegistrationRequests: map.allow_registration_requests ?? true,
+      allowGoogleSignup: map.allow_google_signup ?? true,
+    });
+  })
+);
+
+// PATCH /api/admin/settings
+router.patch(
+  '/settings',
+  asyncHandler(async (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body.allowRegistrationRequests === 'boolean') {
+      await query(
+        `INSERT INTO app_settings (key, value, updated_by, updated_at)
+         VALUES ('allow_registration_requests', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+        [JSON.stringify(body.allowRegistrationRequests), req.user!.id]
+      );
+    }
+    if (typeof body.allowGoogleSignup === 'boolean') {
+      await query(
+        `INSERT INTO app_settings (key, value, updated_by, updated_at)
+         VALUES ('allow_google_signup', $1::jsonb, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
+        [JSON.stringify(body.allowGoogleSignup), req.user!.id]
+      );
+    }
+
+    const rows = await query<{ key: string; value: boolean }>(`SELECT key, value FROM app_settings`);
+    const map: Record<string, boolean> = {};
+    for (const r of rows.rows) map[r.key] = Boolean(r.value);
+    res.json({
+      allowRegistrationRequests: map.allow_registration_requests ?? true,
+      allowGoogleSignup: map.allow_google_signup ?? true,
+    });
+  })
+);
+
 // GET /api/admin/overview
 router.get(
   '/overview',

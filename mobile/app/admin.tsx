@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, FlatList, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, RefreshControl, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTheme } from '../src/contexts/ThemeContext';
 import { apiRequest } from '../src/lib/api';
@@ -8,20 +8,48 @@ export default function AdminScreen() {
   const { colors } = useTheme();
   const [stats, setStats] = useState<any>(null);
   const [users, setUsers] = useState<any[]>([]);
+  const [allowRequests, setAllowRequests] = useState(true);
+  const [allowGoogle, setAllowGoogle] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [ov, us] = await Promise.all([
+      const [ov, us, cfg] = await Promise.all([
         apiRequest<{ stats: any }>('GET', '/api/admin/overview'),
         apiRequest<{ users: any[] }>('GET', '/api/admin/users'),
+        apiRequest<{ allowRegistrationRequests: boolean; allowGoogleSignup: boolean }>(
+          'GET',
+          '/api/admin/settings'
+        ),
       ]);
       setStats(ov.stats);
       setUsers(us.users);
+      setAllowRequests(cfg.allowRegistrationRequests);
+      setAllowGoogle(cfg.allowGoogleSignup);
     } catch (err) {
       Alert.alert('Admin error', err instanceof Error ? err.message : 'Unable to load admin panel.');
     }
   }, []);
+
+  const toggleSetting = async (patch: {
+    allowRegistrationRequests?: boolean;
+    allowGoogleSignup?: boolean;
+  }) => {
+    if (patch.allowRegistrationRequests !== undefined) setAllowRequests(patch.allowRegistrationRequests);
+    if (patch.allowGoogleSignup !== undefined) setAllowGoogle(patch.allowGoogleSignup);
+    try {
+      const updated = await apiRequest<{ allowRegistrationRequests: boolean; allowGoogleSignup: boolean }>(
+        'PATCH',
+        '/api/admin/settings',
+        patch
+      );
+      setAllowRequests(updated.allowRegistrationRequests);
+      setAllowGoogle(updated.allowGoogleSignup);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to update setting.');
+      load();
+    }
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -55,6 +83,40 @@ export default function AdminScreen() {
           ))}
         </View>
       ) : null}
+
+      <View style={[styles.toggleCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+              Allow Access Requests
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+              ON = anyone can request approval · OFF = invite code only
+            </Text>
+          </View>
+          <Switch
+            value={allowRequests}
+            onValueChange={(v) => toggleSetting({ allowRegistrationRequests: v })}
+            trackColor={{ true: colors.primary }}
+          />
+        </View>
+        <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: colors.border }} />
+        <View style={styles.toggleRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.text, fontWeight: '700', fontSize: 14 }}>
+              Allow Google Sign-Up Requests
+            </Text>
+            <Text style={{ color: colors.textMuted, fontSize: 12 }}>
+              ON/OFF new user sign-ups via Google button
+            </Text>
+          </View>
+          <Switch
+            value={allowGoogle}
+            onValueChange={(v) => toggleSetting({ allowGoogleSignup: v })}
+            trackColor={{ true: colors.primary }}
+          />
+        </View>
+      </View>
 
       <FlatList
         data={users}
@@ -122,6 +184,8 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   statsGrid: { flexDirection: 'row', padding: 14, gap: 8 },
   statBox: { flex: 1, padding: 12, borderRadius: 12, borderWidth: 1, alignItems: 'center' },
+  toggleCard: { marginHorizontal: 14, marginBottom: 4, padding: 12, borderRadius: 12, borderWidth: 1, gap: 10 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   userCard: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 12, borderWidth: 1, gap: 8 },
   smallBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
   smallBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
