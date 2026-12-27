@@ -113,17 +113,21 @@ export default function SplashGate() {
   return (
     <View style={[styles.container, { backgroundColor: colors.primary }]}>
       <View style={styles.stage}>
-        {/* Left flying pigeon carrying a message */}
+        {/* Left flying pigeon (flipped horizontally so it faces right toward the logo!) */}
         <Animated.View
           style={[
             styles.birdWrap,
             {
               opacity: leftOpacity,
-              transform: [{ translateX: leftTranslateX }, { translateY: wingBob }],
+              transform: [
+                { translateX: leftTranslateX },
+                { translateY: wingBob },
+                { scaleX: -1 },
+              ],
             },
           ]}
         >
-          <Text style={styles.birdEmoji}>🕊️💌</Text>
+          <Text style={styles.birdEmoji}>💌🕊️</Text>
         </Animated.View>
 
         {/* Center real MitraChat Logo with gentle pulse */}
