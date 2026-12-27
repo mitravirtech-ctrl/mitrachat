@@ -122,7 +122,12 @@ export default function PrivacyScreen() {
           />
         </View>
         <View style={styles.toggleRow}>
-          <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Show Last Seen</Text>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Show Last Seen</Text>
+            <Text style={{ color: colors.textMuted, fontSize: 11, marginTop: 2 }}>
+              If you turn this off, you won&apos;t see others&apos; Last Seen either (like WhatsApp).
+            </Text>
+          </View>
           <Switch
             value={showLastSeen}
             onValueChange={(v) => {

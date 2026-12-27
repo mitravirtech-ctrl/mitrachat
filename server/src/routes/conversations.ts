@@ -327,6 +327,13 @@ router.get(
       [convId, req.user!.id]
     );
 
+    const viewerPrefRes = await query<{ show_online_status: boolean; show_last_seen: boolean }>(
+      `SELECT show_online_status, show_last_seen FROM user_profiles WHERE user_id = $1`,
+      [req.user!.id]
+    );
+    const viewerShowOnline = viewerPrefRes.rows[0]?.show_online_status ?? true;
+    const viewerShowLastSeen = viewerPrefRes.rows[0]?.show_last_seen ?? true;
+
     const members = await Promise.all(
       membersRes.rows.map(async (m) => ({
         id: m.id,
@@ -340,8 +347,9 @@ router.get(
           m.avatar_object_key && isStorageConfigured
             ? await createPresignedDownloadUrl({ objectKey: m.avatar_object_key }).catch(() => null)
             : null,
-        isOnline: m.show_online_status ? Boolean(m.is_online) : false,
-        lastSeenAt: m.show_last_seen ? m.last_seen_at : null,
+        // WhatsApp-style reciprocal privacy: if you hide yours, you can't see theirs either
+        isOnline: viewerShowOnline && m.show_online_status ? Boolean(m.is_online) : false,
+        lastSeenAt: viewerShowLastSeen && m.show_last_seen ? m.last_seen_at : null,
       }))
     );
 
