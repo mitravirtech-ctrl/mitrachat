@@ -72,7 +72,7 @@ export default function StatusScreen() {
 
   const [viewing, setViewing] = useState<StatusItem | null>(null);
   const [imgLoading, setImgLoading] = useState(false);
-  const [imgError, setImgError] = useState(false);
+  const [imgError, setImgError] = useState<string | null>(null);
   const [viewersOpen, setViewersOpen] = useState(false);
   const [viewers, setViewers] = useState<StatusViewer[]>([]);
   const [loadingViewers, setLoadingViewers] = useState(false);
@@ -246,7 +246,7 @@ export default function StatusScreen() {
   };
 
   const openViewer = async (item: StatusItem) => {
-    setImgError(false);
+    setImgError(null);
     setImgLoading(item.statusType === 'image' && Boolean(item.mediaUrl));
     setViewing(item);
     if (item.userId !== user?.id && !item.viewedByMe) {
@@ -416,9 +416,9 @@ export default function StatusScreen() {
                       resizeMode="contain"
                       onLoadStart={() => setImgLoading(true)}
                       onLoadEnd={() => setImgLoading(false)}
-                      onError={() => {
+                      onError={(e) => {
                         setImgLoading(false);
-                        setImgError(true);
+                        setImgError(e.nativeEvent?.error || 'Failed to load image');
                       }}
                     />
                     {imgLoading ? (
@@ -430,11 +430,23 @@ export default function StatusScreen() {
                     ) : null}
                   </>
                 ) : (
-                  <View style={{ alignItems: 'center', gap: 10 }}>
+                  <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 20 }}>
                     <Ionicons name="image-outline" size={48} color="rgba(255,255,255,0.65)" />
                     <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, textAlign: 'center' }}>
-                      Status photo expired or failed to load. Pull down to refresh and try again.
+                      {imgError
+                        ? `Could not load status: ${imgError}`
+                        : 'Status photo URL missing. Pull down to refresh.'}
                     </Text>
+                    <TouchableOpacity
+                      style={styles.viewerFooter}
+                      onPress={() => {
+                        setImgError(null);
+                        loadStatuses();
+                      }}
+                    >
+                      <Ionicons name="refresh" size={16} color="#FFFFFF" />
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>Retry</Text>
+                    </TouchableOpacity>
                   </View>
                 )
               ) : (
