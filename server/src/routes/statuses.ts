@@ -36,7 +36,7 @@ router.post(
       [req.user!.id, body.trim(), objectKey]
     );
 
-    const mediaUrl = await createPresignedDownloadUrl({ objectKey }).catch(() => null);
+    const mediaUrl = await createPresignedDownloadUrl({ objectKey, expiresInSeconds: 86400 }).catch(() => null);
     res.status(201).json({ status: { ...result.rows[0], mediaUrl } });
   })
 );
@@ -116,7 +116,7 @@ router.get(
         bgColor: r.bg_color,
         mediaUrl:
           r.media_object_key && isStorageConfigured
-            ? await createPresignedDownloadUrl({ objectKey: r.media_object_key }).catch(() => null)
+            ? await createPresignedDownloadUrl({ objectKey: r.media_object_key, expiresInSeconds: 86400 }).catch(() => null)
             : null,
         expiresAt: r.expires_at,
         createdAt: r.created_at,

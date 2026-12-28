@@ -61,6 +61,8 @@ export default function StatusScreen() {
   const [bgIndex, setBgIndex] = useState(0);
 
   const [viewing, setViewing] = useState<StatusItem | null>(null);
+  const [imgLoading, setImgLoading] = useState(false);
+  const [imgError, setImgError] = useState(false);
 
   const loadStatuses = useCallback(async () => {
     try {
@@ -150,6 +152,8 @@ export default function StatusScreen() {
   };
 
   const openViewer = async (item: StatusItem) => {
+    setImgError(false);
+    setImgLoading(item.statusType === 'image' && Boolean(item.mediaUrl));
     setViewing(item);
     if (item.userId !== user?.id && !item.viewedByMe) {
       await apiRequest('POST', `/api/statuses/${item.id}/view`, {}).catch(() => {});
@@ -309,8 +313,36 @@ export default function StatusScreen() {
             </View>
 
             <View style={styles.viewerBody}>
-              {viewing.statusType === 'image' && viewing.mediaUrl ? (
-                <Image source={{ uri: viewing.mediaUrl }} style={styles.viewerImg} resizeMode="contain" />
+              {viewing.statusType === 'image' ? (
+                viewing.mediaUrl && !imgError ? (
+                  <>
+                    <Image
+                      source={{ uri: viewing.mediaUrl }}
+                      style={styles.viewerImg}
+                      resizeMode="contain"
+                      onLoadStart={() => setImgLoading(true)}
+                      onLoadEnd={() => setImgLoading(false)}
+                      onError={() => {
+                        setImgLoading(false);
+                        setImgError(true);
+                      }}
+                    />
+                    {imgLoading ? (
+                      <ActivityIndicator
+                        size="large"
+                        color="#FFFFFF"
+                        style={{ position: 'absolute' }}
+                      />
+                    ) : null}
+                  </>
+                ) : (
+                  <View style={{ alignItems: 'center', gap: 10 }}>
+                    <Ionicons name="image-outline" size={48} color="rgba(255,255,255,0.65)" />
+                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, textAlign: 'center' }}>
+                      Status photo expired or failed to load. Pull down to refresh and try again.
+                    </Text>
+                  </View>
+                )
               ) : (
                 <Text style={styles.viewerText}>{viewing.body}</Text>
               )}
