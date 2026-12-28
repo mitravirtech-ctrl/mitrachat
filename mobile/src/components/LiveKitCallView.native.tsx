@@ -23,6 +23,7 @@ import {
 } from '@livekit/react-native';
 import { ConnectionState, Track } from 'livekit-client';
 import { Avatar } from './Avatar';
+import { useAppLock } from '../contexts/AppLockContext';
 import { ensureLiveKitGlobals } from '../lib/livekitSetup.native';
 
 ensureLiveKitGlobals();
@@ -36,16 +37,31 @@ export interface LiveKitCallViewProps {
   onEnd: () => void;
 }
 
-async function requestCallPermissions(isVideo: boolean): Promise<boolean> {
-  if (Platform.OS !== 'android') return true;
-  const perms: (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS][] = [
-    PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-  ];
-  if (isVideo) {
-    perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+async function requestCallPermissions(
+  isVideo: boolean
+): Promise<{ ok: boolean; bluetoothGranted: boolean }> {
+  if (Platform.OS !== 'android') return { ok: true, bluetoothGranted: true };
+  try {
+    const perms: (typeof PermissionsAndroid.PERMISSIONS)[keyof typeof PermissionsAndroid.PERMISSIONS][] = [
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+    ];
+    if (isVideo) {
+      perms.push(PermissionsAndroid.PERMISSIONS.CAMERA);
+    }
+    const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version) || 0;
+    const btPerm = PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT;
+    if (apiLevel >= 31 && btPerm) {
+      perms.push(btPerm);
+    }
+
+    const results = await PermissionsAndroid.requestMultiple(perms);
+    const micOk = results[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+    const camOk = !isVideo || results[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED;
+    const btOk = apiLevel < 31 || !btPerm || results[btPerm] === PermissionsAndroid.RESULTS.GRANTED;
+    return { ok: micOk && camOk, bluetoothGranted: btOk };
+  } catch {
+    return { ok: false, bluetoothGranted: false };
   }
-  const results = await PermissionsAndroid.requestMultiple(perms);
-  return Object.values(results).every((r) => r === PermissionsAndroid.RESULTS.GRANTED);
 }
 
 function CallRoomInner({
@@ -255,6 +271,7 @@ export function LiveKitCallView({
   onEnd,
 }: LiveKitCallViewProps) {
   const isVideo = mode === 'video';
+  const { setPickerActive } = useAppLock();
   const [ready, setReady] = useState(false);
   const [permDenied, setPermDenied] = useState(false);
   const [connError, setConnError] = useState<string | null>(null);
@@ -262,25 +279,42 @@ export function LiveKitCallView({
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const granted = await requestCallPermissions(isVideo);
+      // Prevent App Lock from firing when Android shows Camera/Mic/Bluetooth permission dialogs
+      setPickerActive(true);
+      let granted = { ok: false, bluetoothGranted: false };
+      try {
+        granted = await requestCallPermissions(isVideo);
+      } finally {
+        setPickerActive(false);
+      }
       if (!mounted) return;
-      if (!granted) {
+      if (!granted.ok) {
         setPermDenied(true);
         return;
       }
-      if (Platform.OS === 'android') {
-        await AudioSession.configureAudio({
-          android: {
-            preferredOutputList: isVideo
+      try {
+        if (Platform.OS === 'android') {
+          const preferredOutputList: ('bluetooth' | 'headset' | 'speaker' | 'earpiece')[] = granted.bluetoothGranted
+            ? isVideo
               ? ['bluetooth', 'headset', 'speaker', 'earpiece']
-              : ['bluetooth', 'headset', 'earpiece', 'speaker'],
-            audioTypeOptions: AndroidAudioTypePresets.communication,
-          },
-        }).catch(() => {});
-      }
-      await AudioSession.startAudioSession().catch(() => {});
-      if (Platform.OS === 'android') {
-        await AudioSession.selectAudioOutput(isVideo ? 'speaker' : 'earpiece').catch(() => {});
+              : ['bluetooth', 'headset', 'earpiece', 'speaker']
+            : isVideo
+            ? ['headset', 'speaker', 'earpiece']
+            : ['headset', 'earpiece', 'speaker'];
+
+          await AudioSession.configureAudio({
+            android: {
+              preferredOutputList,
+              audioTypeOptions: AndroidAudioTypePresets.communication,
+            },
+          });
+        }
+        await AudioSession.startAudioSession();
+        if (Platform.OS === 'android') {
+          await AudioSession.selectAudioOutput(isVideo ? 'speaker' : 'earpiece');
+        }
+      } catch {
+        // Never crash the app if an OEM audio driver throws during routing
       }
       if (mounted) setReady(true);
     })();
@@ -289,7 +323,7 @@ export function LiveKitCallView({
       mounted = false;
       AudioSession.stopAudioSession().catch(() => {});
     };
-  }, [isVideo]);
+  }, [isVideo, setPickerActive]);
 
   if (connError) {
     return (
