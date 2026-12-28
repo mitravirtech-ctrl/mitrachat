@@ -103,7 +103,7 @@ export default function SettingsScreen() {
       <View style={styles.section}>
         <Row icon="log-out-outline" label="Sign Out" danger onPress={handleLogout} />
       </View>
-      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.4.4 · Private Messaging</Text>
+      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.4.5 · Private Messaging</Text>
 
       <TermsModal visible={termsOpen} onClose={() => setTermsOpen(false)} />
     </ScrollView>
