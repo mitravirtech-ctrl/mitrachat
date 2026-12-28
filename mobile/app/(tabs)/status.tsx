@@ -73,6 +73,7 @@ export default function StatusScreen() {
   const [viewing, setViewing] = useState<StatusItem | null>(null);
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
+  const [imgZoom, setImgZoom] = useState(1);
   const [viewersOpen, setViewersOpen] = useState(false);
   const [viewers, setViewers] = useState<StatusViewer[]>([]);
   const [loadingViewers, setLoadingViewers] = useState(false);
@@ -247,6 +248,7 @@ export default function StatusScreen() {
 
   const openViewer = async (item: StatusItem) => {
     setImgError(null);
+    setImgZoom(1);
     setImgLoading(item.statusType === 'image' && Boolean(item.mediaUrl));
     setViewing(item);
     if (item.userId !== user?.id && !item.viewedByMe) {
@@ -412,7 +414,10 @@ export default function StatusScreen() {
                   <>
                     <Image
                       source={{ uri: viewing.mediaUrl }}
-                      style={styles.viewerImg}
+                      style={[
+                        styles.viewerImg,
+                        { transform: [{ scale: imgZoom }] },
+                      ]}
                       resizeMode="contain"
                       onLoadStart={() => setImgLoading(true)}
                       onLoadEnd={() => setImgLoading(false)}
@@ -427,7 +432,30 @@ export default function StatusScreen() {
                         color="#FFFFFF"
                         style={{ position: 'absolute' }}
                       />
-                    ) : null}
+                    ) : (
+                      <View style={styles.zoomBar}>
+                        <TouchableOpacity
+                          style={styles.zoomBtn}
+                          onPress={() => setImgZoom((z) => Math.max(1, +(z - 0.4).toFixed(1)))}
+                        >
+                          <Ionicons name="remove" size={20} color="#FFFFFF" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.zoomBtn}
+                          onPress={() => setImgZoom((z) => (z === 1 ? 2 : 1))}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                            {imgZoom.toFixed(1)}×
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.zoomBtn}
+                          onPress={() => setImgZoom((z) => Math.min(3.4, +(z + 0.4).toFixed(1)))}
+                        >
+                          <Ionicons name="add" size={20} color="#FFFFFF" />
+                        </TouchableOpacity>
+                      </View>
+                    )}
                   </>
                 ) : (
                   <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 20 }}>
@@ -631,6 +659,24 @@ const styles = StyleSheet.create({
   viewerTop: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
   viewerBody: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
   viewerImg: { width: '100%', height: '100%' },
+  zoomBar: {
+    position: 'absolute',
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  zoomBtn: {
+    minWidth: 32,
+    height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
   viewerText: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center', lineHeight: 38 },
   viewerFooter: {
     flexDirection: 'row',
