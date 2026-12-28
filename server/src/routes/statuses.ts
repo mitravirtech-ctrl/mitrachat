@@ -74,12 +74,16 @@ router.get(
       avatar_object_key: string | null;
       view_count: string;
       viewed_by_me: boolean;
+      like_count: string;
+      liked_by_me: boolean;
     }>(
       `SELECT s.id, s.user_id, s.status_type, s.body, s.bg_color, s.media_object_key,
               s.expires_at, s.created_at,
               p.display_name, p.avatar_object_key,
               (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id) AS view_count,
-              EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = $1) AS viewed_by_me
+              EXISTS(SELECT 1 FROM status_views sv WHERE sv.status_id = s.id AND sv.viewer_id = $1) AS viewed_by_me,
+              (SELECT COUNT(*) FROM status_likes sl WHERE sl.status_id = s.id) AS like_count,
+              EXISTS(SELECT 1 FROM status_likes sl WHERE sl.status_id = s.id AND sl.user_id = $1) AS liked_by_me
        FROM statuses s
        JOIN user_profiles p ON p.user_id = s.user_id
        WHERE s.expires_at > NOW()
@@ -122,6 +126,8 @@ router.get(
         createdAt: r.created_at,
         viewCount: Number(r.view_count),
         viewedByMe: Boolean(r.viewed_by_me),
+        likeCount: Number(r.like_count),
+        likedByMe: Boolean(r.liked_by_me),
       }))
     );
 
@@ -203,6 +209,39 @@ router.get(
     );
 
     res.json({ viewers });
+  })
+);
+
+// POST /api/statuses/:id/like (toggle heart/like on a status)
+router.post(
+  '/:id/like',
+  asyncHandler(async (req, res) => {
+    const statusId = req.params.id;
+    const userId = req.user!.id;
+
+    const exists = await query(
+      `SELECT 1 FROM status_likes WHERE status_id = $1 AND user_id = $2`,
+      [statusId, userId]
+    );
+    let liked = true;
+    if (exists.rows.length > 0) {
+      await query(
+        `DELETE FROM status_likes WHERE status_id = $1 AND user_id = $2`,
+        [statusId, userId]
+      );
+      liked = false;
+    } else {
+      await query(
+        `INSERT INTO status_likes (status_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [statusId, userId]
+      );
+    }
+
+    const cnt = await query<{ c: string }>(
+      `SELECT COUNT(*) AS c FROM status_likes WHERE status_id = $1`,
+      [statusId]
+    );
+    res.json({ liked, likeCount: Number(cnt.rows[0]?.c ?? 0) });
   })
 );
 

@@ -6,6 +6,7 @@ import {
   Image,
   Modal,
   RefreshControl,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -35,6 +36,8 @@ interface StatusItem {
   createdAt: string;
   viewCount: number;
   viewedByMe: boolean;
+  likeCount?: number;
+  likedByMe?: boolean;
 }
 
 interface StatusViewer {
@@ -73,6 +76,71 @@ export default function StatusScreen() {
   const [viewersOpen, setViewersOpen] = useState(false);
   const [viewers, setViewers] = useState<StatusViewer[]>([]);
   const [loadingViewers, setLoadingViewers] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+
+  const toggleLike = async (item: StatusItem) => {
+    const nextLiked = !item.likedByMe;
+    const nextCount = Math.max(0, (item.likeCount ?? 0) + (nextLiked ? 1 : -1));
+    setViewing((prev) =>
+      prev && prev.id === item.id ? { ...prev, likedByMe: nextLiked, likeCount: nextCount } : prev
+    );
+    try {
+      const res = await apiRequest<{ liked: boolean; likeCount: number }>(
+        'POST',
+        `/api/statuses/${item.id}/like`,
+        {}
+      );
+      setViewing((prev) =>
+        prev && prev.id === item.id
+          ? { ...prev, likedByMe: res.liked, likeCount: res.likeCount }
+          : prev
+      );
+      loadStatuses();
+    } catch {
+      loadStatuses();
+    }
+  };
+
+  const shareStatus = async (item: StatusItem) => {
+    try {
+      await Share.share({
+        message:
+          item.statusType === 'text'
+            ? item.body
+            : `Check out ${item.displayName}'s status on MitraChat${item.mediaUrl ? `: ${item.mediaUrl}` : ''}`,
+      });
+    } catch {
+      // ignore cancel
+    }
+  };
+
+  const sendStatusReply = async () => {
+    if (!viewing || !replyText.trim() || viewing.userId === user?.id) return;
+    const text = replyText.trim();
+    setSendingReply(true);
+    try {
+      const conv = await apiRequest<{ conversationId: string }>(
+        'POST',
+        '/api/conversations/direct',
+        { peerUserId: viewing.userId }
+      );
+      const quote =
+        viewing.statusType === 'text'
+          ? `"${viewing.body.slice(0, 40)}"`
+          : 'your photo status';
+      await apiRequest('POST', `/api/messages/conversation/${conv.conversationId}`, {
+        messageType: 'text',
+        body: `Replied to ${quote}: ${text}`,
+      });
+      setReplyText('');
+      Alert.alert('Reply Sent', `Your comment was sent to ${viewing.displayName}.`);
+    } catch (err) {
+      Alert.alert('Failed', err instanceof Error ? err.message : 'Unable to send reply.');
+    } finally {
+      setSendingReply(false);
+    }
+  };
 
   const openViewersList = async (statusId: string) => {
     setViewersOpen(true);
@@ -375,16 +443,66 @@ export default function StatusScreen() {
             </View>
 
             {viewing.userId === user?.id ? (
-              <TouchableOpacity
-                style={styles.viewerFooter}
-                onPress={() => openViewersList(viewing.id)}
-              >
-                <Ionicons name="eye-outline" size={20} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
-                  {viewing.viewCount} {viewing.viewCount === 1 ? 'view' : 'views'} · Tap to see names
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+              <View style={styles.myFooterBar}>
+                <TouchableOpacity
+                  style={styles.viewerFooter}
+                  onPress={() => openViewersList(viewing.id)}
+                >
+                  <Ionicons name="eye-outline" size={20} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+                    {viewing.viewCount} {viewing.viewCount === 1 ? 'view' : 'views'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.viewerFooter}
+                  onPress={() => shareStatus(viewing)}
+                >
+                  <Ionicons name="share-social-outline" size={18} color="#FFFFFF" />
+                  <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                    {viewing.likeCount ?? 0} ❤️ · Share
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.replyBar}>
+                <TextInput
+                  style={styles.replyInput}
+                  value={replyText}
+                  onChangeText={setReplyText}
+                  placeholder="Reply / comment..."
+                  placeholderTextColor="rgba(255,255,255,0.65)"
+                />
+                {replyText.trim().length > 0 ? (
+                  <TouchableOpacity
+                    style={styles.iconCircle}
+                    onPress={sendStatusReply}
+                    disabled={sendingReply}
+                  >
+                    {sendingReply ? (
+                      <ActivityIndicator size="small" color="#FFFFFF" />
+                    ) : (
+                      <Ionicons name="send" size={18} color="#FFFFFF" />
+                    )}
+                  </TouchableOpacity>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.iconCircle}
+                  onPress={() => toggleLike(viewing)}
+                >
+                  <Ionicons
+                    name={viewing.likedByMe ? 'heart' : 'heart-outline'}
+                    size={22}
+                    color={viewing.likedByMe ? '#FF4D67' : '#FFFFFF'}
+                  />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.iconCircle}
+                  onPress={() => shareStatus(viewing)}
+                >
+                  <Ionicons name="share-social-outline" size={20} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+            )}
           </TouchableOpacity>
         ) : null}
       </Modal>
@@ -508,10 +626,39 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     paddingVertical: 10,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     backgroundColor: 'rgba(0,0,0,0.45)',
-    alignSelf: 'center',
     borderRadius: 20,
+  },
+  myFooterBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+  },
+  replyBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+  },
+  replyInput: {
+    flex: 1,
+    height: 44,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  iconCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sheetBackdrop: {
     flex: 1,
