@@ -28,6 +28,10 @@ import { useAppLock } from '../../src/contexts/AppLockContext';
 import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
 import { ChatWallpaper, getChatWallpaper } from '../../src/lib/wallpaper';
 import {
+  AnimatedEmojiBubble,
+  isSingleOrFewEmojiMessage,
+} from '../../src/components/AnimatedEmojiBubble';
+import {
   ChatTypography,
   DEFAULT_TYPOGRAPHY,
   getChatTypography,
@@ -661,6 +665,12 @@ export default function ChatRoomScreen() {
             const bubbleBg = isMine ? colors.bubbleOutgoing : colors.bubbleIncoming;
             const textColor = isMine ? colors.bubbleOutgoingText : colors.bubbleIncomingText;
             const att = item.attachments[0];
+            const isAnimatedEmoji =
+              !item.deleted &&
+              !att &&
+              !item.replyPreview &&
+              item.messageType === 'text' &&
+              isSingleOrFewEmojiMessage(item.body);
 
             return (
               <TouchableOpacity
@@ -668,7 +678,14 @@ export default function ChatRoomScreen() {
                 onLongPress={() => !item.deleted && setSelectedMsg(item)}
                 style={[styles.msgRow, isMine ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' }]}
               >
-                <View style={[styles.bubble, { backgroundColor: bubbleBg }]}>
+                <View
+                  style={[
+                    styles.bubble,
+                    isAnimatedEmoji
+                      ? { backgroundColor: 'transparent', elevation: 0, shadowOpacity: 0, paddingHorizontal: 4, paddingVertical: 2 }
+                      : { backgroundColor: bubbleBg },
+                  ]}
+                >
                   {!isMine && type === 'group' ? (
                     <Text style={{ color: colors.accent, fontSize: 12, fontWeight: '700', marginBottom: 2 }}>
                       {item.senderName}
@@ -690,6 +707,8 @@ export default function ChatRoomScreen() {
                     <Text style={{ color: textColor, fontStyle: 'italic', opacity: 0.7 }}>
                       This message was deleted
                     </Text>
+                  ) : isAnimatedEmoji ? (
+                    <AnimatedEmojiBubble text={item.body} />
                   ) : (
                     <>
                       {att && item.messageType === 'image' && att.url ? (
