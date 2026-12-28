@@ -212,9 +212,20 @@ export default function ChatRoomScreen() {
       }
       if (ev.conversationId !== conversationId) return;
       if (ev.type === 'message:new' && ev.message) {
-        setMessages((prev) =>
-          prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message]
-        );
+        setMessages((prev) => {
+          const incoming = ev.message as ChatMessage;
+          const idx = prev.findIndex(
+            (m) =>
+              m.id === incoming.id ||
+              (incoming.clientMessageId && m.clientMessageId === incoming.clientMessageId)
+          );
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = incoming;
+            return next;
+          }
+          return [...prev, incoming];
+        });
         if (ev.message.senderId !== user?.id) {
           apiRequest('POST', `/api/conversations/${conversationId}/read`, {}).catch(() => {});
         }
@@ -245,33 +256,85 @@ export default function ChatRoomScreen() {
   const handleSend = async () => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    setSending(true);
-    try {
-      if (editingMsg) {
-        await apiRequest('PATCH', `/api/messages/${editingMsg.id}`, { body: trimmed });
+
+    // Clear input immediately (0ms feel like WhatsApp & Telegram!)
+    setText('');
+    sendTyping(conversationId, false);
+
+    if (editingMsg) {
+      const targetId = editingMsg.id;
+      const oldBody = editingMsg.body;
+      setEditingMsg(null);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === targetId ? { ...m, body: trimmed, editedAt: new Date().toISOString() } : m
+        )
+      );
+      try {
+        await apiRequest('PATCH', `/api/messages/${targetId}`, { body: trimmed });
+      } catch (err) {
         setMessages((prev) =>
-          prev.map((m) => (m.id === editingMsg.id ? { ...m, body: trimmed, editedAt: new Date().toISOString() } : m))
+          prev.map((m) => (m.id === targetId ? { ...m, body: oldBody } : m))
         );
-        setEditingMsg(null);
-      } else {
-        const res = await apiRequest<{ message: ChatMessage }>(
-          'POST',
-          `/api/messages/conversation/${conversationId}`,
-          {
-            messageType: 'text',
-            body: trimmed,
-            replyToMessageId: replyTo?.id ?? null,
-          }
-        );
-        setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]));
-        setReplyTo(null);
+        Alert.alert('Edit failed', err instanceof Error ? err.message : 'Unable to edit message.');
       }
-      setText('');
-      sendTyping(conversationId, false);
+      return;
+    }
+
+    const clientMessageId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const activeReply = replyTo;
+    setReplyTo(null);
+
+    const optimistic: ChatMessage = {
+      id: clientMessageId,
+      conversationId,
+      senderId: user?.id || 'me',
+      senderName: user?.displayName || 'You',
+      recipientId: peerId,
+      clientMessageId,
+      messageType: 'text',
+      body: trimmed,
+      deleted: false,
+      replyToMessageId: activeReply?.id ?? null,
+      replyPreview: activeReply
+        ? { body: activeReply.body, senderName: activeReply.senderName }
+        : null,
+      forwardedFromMessageId: null,
+      editedAt: null,
+      createdAt: new Date().toISOString(),
+      attachments: [],
+      reactions: [],
+      status: 'sent',
+    };
+
+    // Show message bubble IMMEDIATELY without waiting for network/database!
+    setMessages((prev) => [...prev, optimistic]);
+    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+
+    try {
+      const res = await apiRequest<{ message: ChatMessage }>(
+        'POST',
+        `/api/messages/conversation/${conversationId}`,
+        {
+          clientMessageId,
+          messageType: 'text',
+          body: trimmed,
+          replyToMessageId: activeReply?.id ?? null,
+        }
+      );
+      setMessages((prev) => {
+        const alreadyReal = prev.some((m) => m.id === res.message.id);
+        if (alreadyReal) {
+          return prev.filter((m) => m.id !== clientMessageId);
+        }
+        return prev.map((m) =>
+          m.id === clientMessageId || m.clientMessageId === clientMessageId ? res.message : m
+        );
+      });
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== clientMessageId));
+      setText(trimmed);
       Alert.alert('Send failed', err instanceof Error ? err.message : 'Unable to send message.');
-    } finally {
-      setSending(false);
     }
   };
 

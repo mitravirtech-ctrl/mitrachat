@@ -9,7 +9,7 @@ import { useAuth } from '../../../src/contexts/AuthContext';
 import { useTheme } from '../../../src/contexts/ThemeContext';
 import { useAppLock } from '../../../src/contexts/AppLockContext';
 import { apiRequest } from '../../../src/lib/api';
-import { WALLPAPER_COLORS, setChatWallpaper } from '../../../src/lib/wallpaper';
+import { ChatWallpaper, WALLPAPER_COLORS, getChatWallpaper, setChatWallpaper, setGlobalWallpaper } from '../../../src/lib/wallpaper';
 
 export default function ChatInfoScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -24,13 +24,20 @@ export default function ChatInfoScreen() {
   const [customName, setCustomName] = useState('');
   const [nameSavedMsg, setNameSavedMsg] = useState('');
   const [wpMsg, setWpMsg] = useState('');
+  const [currentWp, setCurrentWp] = useState<ChatWallpaper>({ type: 'default', value: '' });
   const [showSecretLock, setShowSecretLock] = useState(false);
   const chatHasPassword = hasChatPin(id);
   const peerMember = info?.type === 'direct' ? members.find((m) => m.id !== user?.id) : null;
 
+  useEffect(() => {
+    getChatWallpaper(id).then(setCurrentWp);
+  }, [id]);
+
   const pickWallpaperColor = async (hex: string) => {
-    await setChatWallpaper(id, { type: 'color', value: hex });
-    setWpMsg('Chat background color updated!');
+    const wp: ChatWallpaper = { type: 'color', value: hex };
+    setCurrentWp(wp);
+    await setChatWallpaper(id, wp);
+    setWpMsg('Color set for this chat! Tap "Apply to All" to use everywhere.');
   };
 
   const pickWallpaperPhoto = async () => {
@@ -65,11 +72,13 @@ export default function ChatInfoScreen() {
         throw new Error('Could not read selected photo.');
       }
 
-      await setChatWallpaper(id, {
+      const wp: ChatWallpaper = {
         type: 'image',
         value: `data:image/jpeg;base64,${compressed.base64}`,
-      });
-      setWpMsg('Chat wallpaper photo saved!');
+      };
+      setCurrentWp(wp);
+      await setChatWallpaper(id, wp);
+      setWpMsg('Wallpaper photo set! Tap "Apply to All" to use everywhere.');
       Alert.alert('Saved', 'Chat wallpaper updated! Go back to the chat to see it.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to save wallpaper photo.';
@@ -80,8 +89,16 @@ export default function ChatInfoScreen() {
     }
   };
 
+  const applyWallpaperToAll = async () => {
+    await setGlobalWallpaper(currentWp);
+    setWpMsg('Applied to ALL chats!');
+    Alert.alert('Done', 'This background is now applied to all your chats!');
+  };
+
   const resetWallpaper = async () => {
-    await setChatWallpaper(id, { type: 'default', value: '' });
+    const def: ChatWallpaper = { type: 'default', value: '' };
+    setCurrentWp(def);
+    await setChatWallpaper(id, def);
     setWpMsg('Chat wallpaper reset to default.');
   };
 
@@ -258,7 +275,13 @@ export default function ChatInfoScreen() {
             <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 13 }}>Choose Photo</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={{ paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
+            style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: colors.primary, alignItems: 'center' }}
+            onPress={applyWallpaperToAll}
+          >
+            <Text style={{ color: colors.primary, fontWeight: '700', fontSize: 13 }}>Apply to All</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderColor: colors.border, alignItems: 'center' }}
             onPress={resetWallpaper}
           >
             <Text style={{ color: colors.textSecondary, fontWeight: '600', fontSize: 13 }}>Reset</Text>
