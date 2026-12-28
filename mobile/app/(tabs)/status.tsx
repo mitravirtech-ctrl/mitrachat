@@ -37,6 +37,13 @@ interface StatusItem {
   viewedByMe: boolean;
 }
 
+interface StatusViewer {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  viewedAt: string;
+}
+
 const BG_COLORS = ['#008069', '#1D4ED8', '#7C3AED', '#BE123C', '#C2410C', '#0F172A'];
 
 function timeAgo(iso: string) {
@@ -63,6 +70,25 @@ export default function StatusScreen() {
   const [viewing, setViewing] = useState<StatusItem | null>(null);
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState(false);
+  const [viewersOpen, setViewersOpen] = useState(false);
+  const [viewers, setViewers] = useState<StatusViewer[]>([]);
+  const [loadingViewers, setLoadingViewers] = useState(false);
+
+  const openViewersList = async (statusId: string) => {
+    setViewersOpen(true);
+    setLoadingViewers(true);
+    try {
+      const res = await apiRequest<{ viewers: StatusViewer[] }>(
+        'GET',
+        `/api/statuses/${statusId}/viewers`
+      );
+      setViewers(res.viewers);
+    } catch {
+      setViewers([]);
+    } finally {
+      setLoadingViewers(false);
+    }
+  };
 
   const loadStatuses = useCallback(async () => {
     try {
@@ -349,15 +375,71 @@ export default function StatusScreen() {
             </View>
 
             {viewing.userId === user?.id ? (
-              <View style={styles.viewerFooter}>
-                <Ionicons name="eye-outline" size={18} color="#FFFFFF" />
-                <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '600' }}>
-                  {viewing.viewCount} views
+              <TouchableOpacity
+                style={styles.viewerFooter}
+                onPress={() => openViewersList(viewing.id)}
+              >
+                <Ionicons name="eye-outline" size={20} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+                  {viewing.viewCount} {viewing.viewCount === 1 ? 'view' : 'views'} · Tap to see names
                 </Text>
-              </View>
+              </TouchableOpacity>
             ) : null}
           </TouchableOpacity>
         ) : null}
+      </Modal>
+
+      {/* WhatsApp-style Status Viewers Sheet */}
+      <Modal
+        visible={viewersOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setViewersOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.sheetBackdrop}
+          activeOpacity={1}
+          onPress={() => setViewersOpen(false)}
+        >
+          <View style={[styles.viewersSheet, { backgroundColor: colors.surface }]}>
+            <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
+              <Ionicons name="eye-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800', flex: 1 }}>
+                Viewed by {viewers.length}
+              </Text>
+              <TouchableOpacity onPress={() => setViewersOpen(false)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            {loadingViewers ? (
+              <View style={{ padding: 28, alignItems: 'center' }}>
+                <ActivityIndicator color={colors.primary} />
+              </View>
+            ) : viewers.length === 0 ? (
+              <Text style={{ color: colors.textMuted, textAlign: 'center', padding: 28 }}>
+                No views yet.
+              </Text>
+            ) : (
+              <FlatList
+                data={viewers}
+                keyExtractor={(v) => v.userId}
+                renderItem={({ item }) => (
+                  <View style={[styles.viewerRow, { borderBottomColor: colors.border }]}>
+                    <Avatar name={item.displayName} uri={item.avatarUrl} size={42} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.text, fontSize: 15, fontWeight: '700' }}>
+                        {item.displayName}
+                      </Text>
+                      <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
+                        {timeAgo(item.viewedAt)}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              />
+            )}
+          </View>
+        </TouchableOpacity>
       </Modal>
     </View>
   );
@@ -420,5 +502,42 @@ const styles = StyleSheet.create({
   viewerBody: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
   viewerImg: { width: '100%', height: '100%' },
   viewerText: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center', lineHeight: 38 },
-  viewerFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  viewerFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    alignSelf: 'center',
+    borderRadius: 20,
+  },
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  viewersSheet: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '55%',
+    paddingBottom: 20,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  viewerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
 });

@@ -161,6 +161,51 @@ router.post(
   })
 );
 
+// GET /api/statuses/:id/viewers (WhatsApp-style list of who viewed your status)
+router.get(
+  '/:id/viewers',
+  asyncHandler(async (req, res) => {
+    const statusRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM statuses WHERE id = $1`,
+      [req.params.id]
+    );
+    if (statusRes.rows.length === 0) {
+      throw new HttpError(404, 'Status not found.', 'NOT_FOUND');
+    }
+    if (statusRes.rows[0].user_id !== req.user!.id) {
+      throw new HttpError(403, 'Only the status owner can see viewers.', 'FORBIDDEN');
+    }
+
+    const rows = await query<{
+      viewer_id: string;
+      viewed_at: Date;
+      display_name: string;
+      avatar_object_key: string | null;
+    }>(
+      `SELECT sv.viewer_id, sv.viewed_at, p.display_name, p.avatar_object_key
+       FROM status_views sv
+       JOIN user_profiles p ON p.user_id = sv.viewer_id
+       WHERE sv.status_id = $1
+       ORDER BY sv.viewed_at DESC`,
+      [req.params.id]
+    );
+
+    const viewers = await Promise.all(
+      rows.rows.map(async (r) => ({
+        userId: r.viewer_id,
+        displayName: r.display_name,
+        avatarUrl:
+          r.avatar_object_key && isStorageConfigured
+            ? await createPresignedDownloadUrl({ objectKey: r.avatar_object_key }).catch(() => null)
+            : null,
+        viewedAt: r.viewed_at,
+      }))
+    );
+
+    res.json({ viewers });
+  })
+);
+
 // POST /api/statuses/:id/view
 router.post(
   '/:id/view',
