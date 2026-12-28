@@ -89,6 +89,11 @@ export default function SettingsScreen() {
           value={mode === 'system' ? 'System' : mode === 'dark' ? 'Dark' : 'Light'}
           onPress={cycleTheme}
         />
+        <Row
+          icon="text-outline"
+          label="Chat Font & Size"
+          onPress={() => router.push('/chat-appearance' as any)}
+        />
         <Row icon="document-text-outline" label="Terms & Conditions" onPress={() => setTermsOpen(true)} />
         {isAdmin ? (
           <Row icon="people-circle-outline" label="Admin User Management" onPress={() => router.push('/admin')} />

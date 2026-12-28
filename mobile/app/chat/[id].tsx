@@ -26,6 +26,12 @@ import { useSocket } from '../../src/contexts/SocketContext';
 import { useAppLock } from '../../src/contexts/AppLockContext';
 import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
 import { ChatWallpaper, getChatWallpaper } from '../../src/lib/wallpaper';
+import {
+  ChatTypography,
+  DEFAULT_TYPOGRAPHY,
+  getChatTypography,
+  resolveFontFamily,
+} from '../../src/lib/chatTypography';
 import { ChatMessage } from '../../src/types';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -63,10 +69,12 @@ export default function ChatRoomScreen() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [wallpaper, setWallpaper] = useState<ChatWallpaper>({ type: 'default', value: '' });
+  const [typo, setTypo] = useState<ChatTypography>(DEFAULT_TYPOGRAPHY);
 
   useFocusEffect(
     useCallback(() => {
       getChatWallpaper(conversationId).then(setWallpaper);
+      getChatTypography().then(setTypo);
     }, [conversationId])
   );
   const [loading, setLoading] = useState(true);
@@ -649,7 +657,21 @@ export default function ChatRoomScreen() {
                           </Text>
                         </TouchableOpacity>
                       ) : null}
-                      {item.body ? <Text style={[styles.msgText, { color: textColor }]}>{item.body}</Text> : null}
+                      {item.body ? (
+                        <Text
+                          style={[
+                            styles.msgText,
+                            {
+                              color: textColor,
+                              fontSize: typo.fontSize,
+                              lineHeight: Math.round(typo.fontSize * 1.38),
+                              fontFamily: resolveFontFamily(typo.fontStyle),
+                            },
+                          ]}
+                        >
+                          {item.body}
+                        </Text>
+                      ) : null}
                     </>
                   )}
 
