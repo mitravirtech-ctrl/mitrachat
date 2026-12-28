@@ -7,7 +7,7 @@ import { sendPushToUsers } from '../lib/push';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive, isConversationMember } from '../middleware/auth';
 import { asyncHandler, HttpError } from '../middleware/error';
-import { emitToUsers } from '../ws/server';
+import { emitToUsers, isUserOnline } from '../ws/server';
 
 const router = Router();
 router.use(authenticate, requireActive);
@@ -254,11 +254,12 @@ router.post(
       }
 
       for (const targetId of otherMemberIds) {
+        const onlineNow = isUserOnline(targetId);
         await client.query(
-          `INSERT INTO message_receipts (message_id, user_id, status)
-           VALUES ($1, $2, 'sent')
+          `INSERT INTO message_receipts (message_id, user_id, status, delivered_at)
+           VALUES ($1, $2, $3, CASE WHEN $3 = 'delivered' THEN NOW() ELSE NULL END)
            ON CONFLICT DO NOTHING`,
-          [messageId, targetId]
+          [messageId, targetId, onlineNow ? 'delivered' : 'sent']
         );
       }
 

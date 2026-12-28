@@ -6,6 +6,7 @@ import { createPresignedDownloadUrl } from '../lib/storage';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive, isConversationMember } from '../middleware/auth';
 import { asyncHandler, HttpError } from '../middleware/error';
+import { emitToUsers } from '../ws/server';
 
 const router = Router();
 router.use(authenticate, requireActive);
@@ -420,6 +421,23 @@ router.post(
         [convId, req.user!.id]
       );
     });
+
+    // Broadcast live blue double-ticks (read receipt) to other conversation members
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2 AND left_at IS NULL`,
+      [convId, req.user!.id]
+    );
+    if (membersRes.rows.length > 0) {
+      emitToUsers(
+        membersRes.rows.map((r) => r.user_id),
+        {
+          type: 'message:read',
+          conversationId: convId,
+          readBy: req.user!.id,
+          lastReadMessageId: latestId,
+        }
+      );
+    }
 
     res.json({ ok: true, lastReadMessageId: latestId });
   })

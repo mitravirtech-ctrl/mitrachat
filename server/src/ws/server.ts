@@ -11,6 +11,15 @@ interface AuthedSocket extends WebSocket {
 
 const userSockets = new Map<string, Set<AuthedSocket>>();
 
+export function isUserOnline(userId: string): boolean {
+  const set = userSockets.get(userId);
+  if (!set || set.size === 0) return false;
+  for (const ws of set) {
+    if (ws.readyState === WebSocket.OPEN) return true;
+  }
+  return false;
+}
+
 export function emitToUsers(userIds: string[], payload: Record<string, unknown>) {
   const raw = JSON.stringify(payload);
   for (const uid of userIds) {
@@ -91,6 +100,33 @@ export function attachWebSocketServer(server: HttpServer) {
         [payload.sub, count]
       );
       broadcastPresence(payload.sub, true).catch(() => {});
+
+      // Mark any pending 'sent' messages for this user as 'delivered' and notify senders LIVE
+      query<{ message_id: string; conversation_id: string; sender_id: string }>(
+        `UPDATE message_receipts r
+         SET status = 'delivered', delivered_at = COALESCE(r.delivered_at, NOW()), updated_at = NOW()
+         FROM messages m
+         WHERE r.message_id = m.id
+           AND r.user_id = $1
+           AND r.status = 'sent'
+         RETURNING r.message_id, m.conversation_id, m.sender_id`,
+        [payload.sub]
+      )
+        .then((delivRes) => {
+          const byConv = new Map<string, Set<string>>();
+          for (const row of delivRes.rows) {
+            if (!byConv.has(row.conversation_id)) byConv.set(row.conversation_id, new Set());
+            byConv.get(row.conversation_id)!.add(row.sender_id);
+          }
+          for (const [conversationId, senderSet] of byConv.entries()) {
+            emitToUsers(Array.from(senderSet), {
+              type: 'message:delivered',
+              conversationId,
+              userId: payload.sub,
+            });
+          }
+        })
+        .catch(() => {});
 
       ws.send(JSON.stringify({ type: 'connected', userId: payload.sub }));
 

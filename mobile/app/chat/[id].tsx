@@ -245,6 +245,16 @@ export default function ChatRoomScreen() {
         setMessages((prev) =>
           prev.map((m) => (m.id === ev.messageId ? { ...m, deleted: true, body: '', attachments: [] } : m))
         );
+      } else if (ev.type === 'message:delivered') {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.senderId === user?.id && m.status === 'sent' ? { ...m, status: 'delivered' } : m
+          )
+        );
+      } else if (ev.type === 'message:read') {
+        setMessages((prev) =>
+          prev.map((m) => (m.senderId === user?.id ? { ...m, status: 'read' } : m))
+        );
       } else if (ev.type === 'message:reaction') {
         loadMessages();
       } else if (ev.type === 'typing' && ev.userId !== user?.id) {
