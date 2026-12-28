@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, withTransaction } from '../db/pool';
 import { sendMessageSchema } from '../lib/validation';
-import { createPresignedDownloadUrl } from '../lib/storage';
+import { buildObjectKey, createPresignedDownloadUrl, uploadBuffer } from '../lib/storage';
 import { sendPushToUsers } from '../lib/push';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive, isConversationMember } from '../middleware/auth';
@@ -167,6 +167,107 @@ router.get(
       hasMore,
       nextCursor: hasMore && slice.length > 0 ? slice[0].created_at : null,
     });
+  })
+);
+
+// POST /api/messages/conversation/:conversationId/photo (direct base64 upload — 100% reliable on Android APKs)
+router.post(
+  '/conversation/:conversationId/photo',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.conversationId;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized to send messages in this conversation.', 'FORBIDDEN');
+    }
+
+    const schema = z.object({
+      base64: z.string().min(16).max(12_000_000),
+      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
+      fileName: z.string().trim().min(1).max(160).default('photo.jpg'),
+      clientMessageId: z.string().max(120).optional(),
+    });
+    const { base64, contentType, fileName, clientMessageId } = schema.parse(req.body);
+    const cleaned = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+    const buffer = Buffer.from(cleaned, 'base64');
+    if (buffer.length === 0) {
+      throw new HttpError(400, 'Invalid image data.', 'INVALID_IMAGE');
+    }
+
+    const objectKey = buildObjectKey('messages', convId, fileName);
+    await uploadBuffer({ objectKey, contentType, body: buffer });
+
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    const allMemberIds = membersRes.rows.map((r) => r.user_id);
+    const otherMemberIds = allMemberIds.filter((id) => id !== req.user!.id);
+
+    const convTypeRes = await query<{ type: string }>('SELECT type FROM conversations WHERE id = $1', [convId]);
+    const isDirect = convTypeRes.rows[0]?.type === 'direct';
+    const recipientId = isDirect && otherMemberIds.length === 1 ? otherMemberIds[0] : null;
+
+    const insertedId = await withTransaction(async (client) => {
+      const msgRes = await client.query<{ id: string }>(
+        `INSERT INTO messages (conversation_id, sender_id, recipient_id, client_message_id, message_type, body)
+         VALUES ($1, $2, $3, $4, 'image', '')
+         RETURNING id`,
+        [convId, req.user!.id, recipientId, clientMessageId ?? null]
+      );
+      const messageId = msgRes.rows[0].id;
+
+      await client.query(
+        `INSERT INTO message_attachments
+           (message_id, conversation_id, sender_id, object_key, file_name, mime_type, file_size_bytes)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [messageId, convId, req.user!.id, objectKey, fileName, contentType, buffer.length]
+      );
+
+      for (const targetId of otherMemberIds) {
+        const onlineNow = isUserOnline(targetId);
+        await client.query(
+          `INSERT INTO message_receipts (message_id, user_id, status, delivered_at)
+           VALUES ($1, $2, $3, CASE WHEN $3 = 'delivered' THEN NOW() ELSE NULL END)
+           ON CONFLICT DO NOTHING`,
+          [messageId, targetId, onlineNow ? 'delivered' : 'sent']
+        );
+      }
+
+      await client.query(
+        `UPDATE conversations
+         SET last_message_id = $1, last_message_at = NOW(), updated_at = NOW()
+         WHERE id = $2`,
+        [messageId, convId]
+      );
+
+      await client.query(
+        `UPDATE conversation_members SET last_read_at = NOW(), last_read_message_id = $3
+         WHERE conversation_id = $1 AND user_id = $2`,
+        [convId, req.user!.id, messageId]
+      );
+
+      return messageId;
+    });
+
+    const msgRow = await query(
+      `SELECT m.*, sp.display_name AS sender_name,
+              rm.body AS reply_preview_body, rm.deleted_at AS reply_preview_deleted,
+              rp.display_name AS reply_preview_sender
+       FROM messages m
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       LEFT JOIN messages rm ON rm.id = m.reply_to_message_id
+       LEFT JOIN user_profiles rp ON rp.user_id = rm.sender_id
+       WHERE m.id = $1`,
+      [insertedId]
+    );
+    const [message] = await enrichMessages(msgRow.rows, req.user!.id);
+
+    emitToUsers(allMemberIds, {
+      type: 'message:new',
+      conversationId: convId,
+      message,
+    });
+
+    res.status(201).json({ message });
   })
 );
 

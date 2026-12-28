@@ -18,6 +18,7 @@ import {
 import { router, useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import { Audio } from 'expo-av';
 import { useAuth } from '../../src/contexts/AuthContext';
@@ -46,7 +47,7 @@ export default function ChatRoomScreen() {
   const { user } = useAuth();
   const { colors } = useTheme();
   const { subscribe, sendTyping } = useSocket();
-  const { hasChatPin, verifyChatPin } = useAppLock();
+  const { hasChatPin, verifyChatPin, setPickerActive } = useAppLock();
   const requiresChatPin = hasChatPin(conversationId);
   const [chatUnlocked, setChatUnlocked] = useState(!requiresChatPin);
   const [chatPinInput, setChatPinInput] = useState('');
@@ -403,22 +404,68 @@ export default function ChatRoomScreen() {
   };
 
   const pickImage = async () => {
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return Alert.alert('Permission needed', 'Allow photo library access to share images.');
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images', 'videos'],
-      quality: 0.8,
-    });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    const isVideo = asset.type === 'video';
-    await uploadAndSendMedia({
-      uri: asset.uri,
-      fileName: asset.fileName || (isVideo ? 'video.mp4' : 'photo.jpg'),
-      mimeType: asset.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg'),
-      fileSizeBytes: asset.fileSize || 100000,
-      messageType: isVideo ? 'video' : 'image',
-    });
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission needed', 'Allow photo library access to share images.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images', 'videos'],
+        allowsEditing: false,
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      const isVideo = asset.type === 'video';
+
+      if (!isVideo) {
+        // Resize to 960px JPEG & send directly via server (fixes "Network request failed" on Android!)
+        setSending(true);
+        try {
+          const compressed = await ImageManipulator.manipulateAsync(
+            asset.uri,
+            [{ resize: { width: 960 } }],
+            {
+              compress: 0.72,
+              format: ImageManipulator.SaveFormat.JPEG,
+              base64: true,
+            }
+          );
+          if (!compressed.base64) {
+            throw new Error('Could not process selected photo.');
+          }
+          const res = await apiRequest<{ message: ChatMessage }>(
+            'POST',
+            `/api/messages/conversation/${conversationId}/photo`,
+            {
+              base64: compressed.base64,
+              contentType: 'image/jpeg',
+              fileName: (asset.fileName || 'photo.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+            }
+          );
+          setMessages((prev) =>
+            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+          );
+        } catch (err) {
+          Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not send photo.');
+        } finally {
+          setSending(false);
+        }
+        return;
+      }
+
+      await uploadAndSendMedia({
+        uri: asset.uri,
+        fileName: asset.fileName || 'video.mp4',
+        mimeType: asset.mimeType || 'video/mp4',
+        fileSizeBytes: asset.fileSize || 100000,
+        messageType: 'video',
+      });
+    } finally {
+      setPickerActive(false);
+    }
   };
 
   const pickDocument = async () => {
