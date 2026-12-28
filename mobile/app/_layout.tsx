@@ -36,6 +36,7 @@ function RootStack() {
         <Stack.Screen name="profile" options={{ headerShown: true, title: 'Profile' }} />
         <Stack.Screen name="invitations" options={{ headerShown: true, title: 'Invitations' }} />
         <Stack.Screen name="privacy" options={{ headerShown: true, title: 'Privacy & Security' }} />
+        <Stack.Screen name="storage-data" options={{ headerShown: true, title: 'Storage & Data' }} />
         <Stack.Screen name="app-lock" options={{ headerShown: true, title: 'App Lock' }} />
         <Stack.Screen name="locked-chats" options={{ headerShown: true, title: 'Locked Chats' }} />
         <Stack.Screen name="linked-devices" options={{ headerShown: true, title: 'Linked Devices' }} />

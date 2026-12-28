@@ -75,6 +75,7 @@ export default function SettingsScreen() {
         <Row icon="person-outline" label="Edit Profile" onPress={() => router.push('/profile')} />
         <Row icon="mail-outline" label="Invitations" onPress={() => router.push('/invitations')} />
         <Row icon="shield-checkmark-outline" label="Privacy & Security" onPress={() => router.push('/privacy')} />
+        <Row icon="folder-open-outline" label="Storage & Data" onPress={() => router.push('/storage-data' as any)} />
         <Row icon="lock-closed-outline" label="App Lock (PIN / Fingerprint)" onPress={() => router.push('/app-lock')} />
         {!lockSettings.hideLockedFolder ? (
           <Row icon="eye-off-outline" label="Locked Chats" onPress={() => router.push('/locked-chats')} />
@@ -94,7 +95,7 @@ export default function SettingsScreen() {
       <View style={styles.section}>
         <Row icon="log-out-outline" label="Sign Out" danger onPress={handleLogout} />
       </View>
-      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.0.0 · Private Messaging</Text>
+      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.4.2 · Private Messaging</Text>
     </ScrollView>
   );
 }
