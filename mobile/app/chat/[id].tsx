@@ -469,16 +469,21 @@ export default function ChatRoomScreen() {
   };
 
   const pickDocument = async () => {
-    const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
-    if (res.canceled || !res.assets[0]) return;
-    const doc = res.assets[0];
-    await uploadAndSendMedia({
-      uri: doc.uri,
-      fileName: doc.name,
-      mimeType: doc.mimeType || 'application/pdf',
-      fileSizeBytes: doc.size || 50000,
-      messageType: 'document',
-    });
+    setPickerActive(true);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true });
+      if (res.canceled || !res.assets[0]) return;
+      const doc = res.assets[0];
+      await uploadAndSendMedia({
+        uri: doc.uri,
+        fileName: doc.name,
+        mimeType: doc.mimeType || 'application/pdf',
+        fileSizeBytes: doc.size || 50000,
+        messageType: 'document',
+      });
+    } finally {
+      setPickerActive(false);
+    }
   };
 
   const toggleRecording = async () => {

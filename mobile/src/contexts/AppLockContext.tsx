@@ -121,8 +121,8 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
   const setPickerActive = useCallback((active: boolean) => {
     pickerActiveRef.current = active;
     if (!active) {
-      // Keep auto-lock suppressed for 4s after returning from Gallery/Camera/Google popup
-      suppressUntilRef.current = Date.now() + 4000;
+      // Keep auto-lock suppressed for 8s after returning from Gallery/Camera/Documents/Call dialogs
+      suppressUntilRef.current = Date.now() + 8000;
       backgroundedAtRef.current = null;
     }
   }, []);
@@ -173,12 +173,14 @@ export function AppLockProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (nextState === 'background' || nextState === 'inactive') {
+      if (nextState === 'background') {
         backgroundedAtRef.current = Date.now();
       } else if (nextState === 'active' && backgroundedAtRef.current !== null) {
         const elapsedSec = (Date.now() - backgroundedAtRef.current) / 1000;
         backgroundedAtRef.current = null;
-        if (elapsedSec >= settings.autoLockSeconds) {
+        // Require at least 1.5s truly in background so quick permission popups never lock the app
+        const minThreshold = Math.max(1.5, settings.autoLockSeconds);
+        if (elapsedSec >= minThreshold) {
           setIsLocked(true);
         }
       }
