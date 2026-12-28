@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from '../../src/components/Avatar';
+import { TermsModal } from '../../src/components/TermsModal';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { useAppLock } from '../../src/contexts/AppLockContext';
@@ -11,6 +12,7 @@ export default function SettingsScreen() {
   const { user, logout } = useAuth();
   const { colors, mode, setMode } = useTheme();
   const { settings: lockSettings } = useAppLock();
+  const [termsOpen, setTermsOpen] = useState(false);
   const isAdmin = user?.role === 'owner' || user?.role === 'admin';
 
   const handleLogout = () => {
@@ -87,6 +89,7 @@ export default function SettingsScreen() {
           value={mode === 'system' ? 'System' : mode === 'dark' ? 'Dark' : 'Light'}
           onPress={cycleTheme}
         />
+        <Row icon="document-text-outline" label="Terms & Conditions" onPress={() => setTermsOpen(true)} />
         {isAdmin ? (
           <Row icon="people-circle-outline" label="Admin User Management" onPress={() => router.push('/admin')} />
         ) : null}
@@ -95,7 +98,9 @@ export default function SettingsScreen() {
       <View style={styles.section}>
         <Row icon="log-out-outline" label="Sign Out" danger onPress={handleLogout} />
       </View>
-      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.4.3 · Private Messaging</Text>
+      <Text style={[styles.version, { color: colors.textMuted }]}>MitraChat v1.4.4 · Private Messaging</Text>
+
+      <TermsModal visible={termsOpen} onClose={() => setTermsOpen(false)} />
     </ScrollView>
   );
 }

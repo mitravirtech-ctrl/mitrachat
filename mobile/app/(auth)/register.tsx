@@ -12,14 +12,18 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { apiRequest } from '../../src/lib/api';
+import { TermsModal } from '../../src/components/TermsModal';
 
 export default function RegisterScreen() {
   const { colors } = useTheme();
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -29,6 +33,10 @@ export default function RegisterScreen() {
     setSuccessMsg('');
     if (!displayName.trim() || !email.trim() || password.length < 8) {
       setErrorMsg('Enter your name, a valid email, and a password (at least 8 characters).');
+      return;
+    }
+    if (!acceptedTerms) {
+      setErrorMsg('Please read and accept the Terms & Conditions to create your account.');
       return;
     }
 
@@ -116,6 +124,28 @@ export default function RegisterScreen() {
           secureTextEntry
         />
 
+        <View style={styles.termsRow}>
+          <TouchableOpacity
+            onPress={() => setAcceptedTerms((v) => !v)}
+            style={styles.checkboxHit}
+          >
+            <Ionicons
+              name={acceptedTerms ? 'checkbox' : 'square-outline'}
+              size={24}
+              color={acceptedTerms ? colors.primary : colors.textMuted}
+            />
+          </TouchableOpacity>
+          <Text style={[styles.termsText, { color: colors.textSecondary }]}>
+            I agree to MitraChat&apos;s{' '}
+            <Text
+              style={{ color: colors.primary, fontWeight: '700', textDecorationLine: 'underline' }}
+              onPress={() => setTermsOpen(true)}
+            >
+              Terms & Conditions
+            </Text>
+          </Text>
+        </View>
+
         {errorMsg ? (
           <View style={[styles.banner, { backgroundColor: '#FDECEC', borderColor: colors.danger }]}>
             <Text style={{ color: colors.danger, fontSize: 13, fontWeight: '600' }}>{errorMsg}</Text>
@@ -140,6 +170,15 @@ export default function RegisterScreen() {
           )}
         </TouchableOpacity>
       </ScrollView>
+
+      <TermsModal
+        visible={termsOpen}
+        onClose={() => setTermsOpen(false)}
+        onAccept={() => {
+          setAcceptedTerms(true);
+          setErrorMsg('');
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -153,4 +192,7 @@ const styles = StyleSheet.create({
   btn: { paddingVertical: 15, borderRadius: 14, alignItems: 'center', marginTop: 24 },
   btnText: { fontSize: 16, fontWeight: '700' },
   banner: { marginTop: 14, padding: 12, borderRadius: 10, borderWidth: 1 },
+  termsRow: { flexDirection: 'row', alignItems: 'center', marginTop: 16, gap: 8 },
+  checkboxHit: { padding: 2 },
+  termsText: { flex: 1, fontSize: 13.5, lineHeight: 19 },
 });
