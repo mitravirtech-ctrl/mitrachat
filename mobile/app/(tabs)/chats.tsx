@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
+  Modal,
   RefreshControl,
   StyleSheet,
   Text,
@@ -41,12 +42,16 @@ export default function ChatsScreen() {
     authenticateForSensitiveAction,
     matchesSecretCode,
     findConversationByPin,
+    setChatPin,
   } = useAppLock();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [lockedCount, setLockedCount] = useState(0);
   const [queryText, setQueryText] = useState('');
   const [filter, setFilter] = useState<FilterTab>('all');
   const [refreshing, setRefreshing] = useState(false);
+  const [hideTarget, setHideTarget] = useState<ConversationSummary | null>(null);
+  const [hideCode, setHideCode] = useState('');
+  const [hideError, setHideError] = useState('');
 
   const handleSearchChange = async (t: string) => {
     setQueryText(t);
@@ -91,13 +96,10 @@ export default function ChatsScreen() {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Lock & Hide',
-        onPress: async () => {
-          try {
-            await apiRequest('POST', `/api/conversations/${item.id}/lock`, { locked: true });
-            loadChats();
-          } catch (err) {
-            Alert.alert('Error', err instanceof Error ? err.message : 'Unable to lock chat.');
-          }
+        onPress: () => {
+          setHideCode('');
+          setHideError('');
+          setHideTarget(item);
         },
       },
       {
@@ -148,6 +150,37 @@ export default function ChatsScreen() {
     ]);
   };
 
+  const confirmHideWithCode = async (useCode: boolean) => {
+    if (!hideTarget) return;
+    const cleaned = hideCode.trim();
+    if (useCode && cleaned.length < 3) {
+      setHideError('Enter at least 3 characters (PIN or secret word).');
+      return;
+    }
+    const target = hideTarget;
+    try {
+      if (useCode && cleaned) {
+        await setChatPin(target.id, cleaned);
+      }
+      await apiRequest('POST', `/api/conversations/${target.id}/lock`, { locked: true });
+      setHideTarget(null);
+      setHideCode('');
+      setHideError('');
+      // Remove immediately from visible list (0ms feel!)
+      setConversations((prev) => prev.filter((c) => c.id !== target.id));
+      setLockedCount((c) => c + 1);
+      loadChats();
+      Alert.alert(
+        'Chat Hidden',
+        useCode
+          ? `"${target.title}" is hidden! Type your secret code in the Chats search bar to open it.`
+          : `"${target.title}" is now hidden in Locked Chats.`
+      );
+    } catch (err) {
+      setHideError(err instanceof Error ? err.message : 'Unable to lock chat.');
+    }
+  };
+
   useFocusEffect(
     useCallback(() => {
       loadChats();
@@ -156,7 +189,27 @@ export default function ChatsScreen() {
 
   useEffect(() => {
     const unsub = subscribe((ev) => {
-      if (['message:new', 'message:edited', 'message:deleted', 'presence:update'].includes(ev.type)) {
+      if (ev.type === 'message:new' && ev.message && ev.conversationId) {
+        // Update preview & move chat to top INSTANTLY (0ms) before server refresh
+        setConversations((prev) => {
+          const idx = prev.findIndex((c) => c.id === ev.conversationId);
+          if (idx === -1) return prev;
+          const updated: ConversationSummary = {
+            ...prev[idx],
+            lastMessageAt: ev.message.createdAt || new Date().toISOString(),
+            lastMessage: {
+              id: ev.message.id,
+              body: ev.message.body || '',
+              messageType: ev.message.messageType || 'text',
+              senderId: ev.message.senderId,
+              deleted: Boolean(ev.message.deleted),
+            },
+            unreadCount: prev[idx].unreadCount + 1,
+          };
+          return [updated, ...prev.filter((c) => c.id !== ev.conversationId)];
+        });
+        loadChats();
+      } else if (['message:edited', 'message:deleted', 'presence:update'].includes(ev.type)) {
         loadChats();
       }
     });
@@ -333,6 +386,70 @@ export default function ChatsScreen() {
       >
         <Ionicons name="chatbubble-ellipses" size={24} color="#FFFFFF" />
       </TouchableOpacity>
+
+      {/* Instant Secret Code Modal when Locking / Hiding a chat */}
+      <Modal
+        visible={Boolean(hideTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHideTarget(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.hideCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="lock-closed" size={22} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800', flex: 1 }}>
+                Hide &quot;{hideTarget?.title}&quot;
+              </Text>
+              <TouchableOpacity onPress={() => setHideTarget(null)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <Text style={{ color: colors.textSecondary, fontSize: 13, lineHeight: 19 }}>
+              Set a unique secret code/password for this chat (e.g. 7788 or a word). Type it in the search bar anytime to open this chat directly.
+            </Text>
+            <TextInput
+              style={[
+                styles.hideInput,
+                {
+                  borderColor: hideError ? colors.danger : colors.border,
+                  backgroundColor: colors.inputBg,
+                  color: colors.text,
+                },
+              ]}
+              value={hideCode}
+              onChangeText={(t) => {
+                setHideCode(t);
+                setHideError('');
+              }}
+              placeholder="Enter secret code (min 3 chars)"
+              placeholderTextColor={colors.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoFocus
+            />
+            {hideError ? (
+              <Text style={{ color: colors.danger, fontSize: 12, fontWeight: '600' }}>{hideError}</Text>
+            ) : null}
+            <TouchableOpacity
+              style={[styles.hidePrimaryBtn, { backgroundColor: colors.primary }]}
+              onPress={() => confirmHideWithCode(true)}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>
+                Set Code & Hide Chat
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.hideSecondaryBtn, { borderColor: colors.border }]}
+              onPress={() => confirmHideWithCode(false)}
+            >
+              <Text style={{ color: colors.textSecondary, fontSize: 13, fontWeight: '600' }}>
+                Hide without new code
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -396,5 +513,35 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 5,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  hideCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 18,
+    gap: 12,
+  },
+  hideInput: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 15,
+  },
+  hidePrimaryBtn: {
+    paddingVertical: 13,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  hideSecondaryBtn: {
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
   },
 });
