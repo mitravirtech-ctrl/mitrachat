@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { query, withTransaction } from '../db/pool';
 import { sendMessageSchema } from '../lib/validation';
-import { buildObjectKey, createPresignedDownloadUrl, uploadBuffer } from '../lib/storage';
+import { buildObjectKey, createPresignedDownloadUrl, deleteObject, uploadBuffer } from '../lib/storage';
 import { sendPushToUsers } from '../lib/push';
 import { isStorageConfigured } from '../config/env';
 import { authenticate, requireActive, isConversationMember } from '../middleware/auth';
@@ -456,13 +456,87 @@ router.patch(
   })
 );
 
-// POST /api/messages/bulk-delete (WhatsApp-style multi-select delete: 'me' or 'everyone')
+async function unsendMessages(messageIds: string[], userId: string): Promise<string[]> {
+  if (messageIds.length === 0) return [];
+
+  const { deletedRows, objectKeys } = await withTransaction(async (client) => {
+    const attRes = await client.query<{ object_key: string }>(
+      `SELECT ma.object_key
+       FROM message_attachments ma
+       JOIN messages m ON m.id = ma.message_id
+       WHERE m.id = ANY($1::uuid[]) AND m.sender_id = $2`,
+      [messageIds, userId]
+    );
+
+    const deletedRes = await client.query<{ id: string; conversation_id: string }>(
+      `DELETE FROM messages
+       WHERE id = ANY($1::uuid[]) AND sender_id = $2
+       RETURNING id, conversation_id`,
+      [messageIds, userId]
+    );
+
+    const convIds = Array.from(new Set(deletedRes.rows.map((r) => r.conversation_id)));
+    for (const convId of convIds) {
+      await client.query(
+        `UPDATE conversations c
+         SET last_message_id = sub.id,
+             last_message_at = sub.created_at,
+             updated_at = NOW()
+         FROM (SELECT 1) AS dummy
+         LEFT JOIN LATERAL (
+           SELECT id, created_at
+           FROM messages
+           WHERE conversation_id = $1
+           ORDER BY created_at DESC, id DESC
+           LIMIT 1
+         ) sub ON TRUE
+         WHERE c.id = $1`,
+        [convId]
+      );
+    }
+
+    return {
+      deletedRows: deletedRes.rows,
+      objectKeys: attRes.rows.map((r) => r.object_key),
+    };
+  });
+
+  if (isStorageConfigured && objectKeys.length > 0) {
+    Promise.allSettled(objectKeys.map((key) => deleteObject(key))).catch(() => {});
+  }
+
+  const byConv = new Map<string, string[]>();
+  for (const row of deletedRows) {
+    const list = byConv.get(row.conversation_id) ?? [];
+    list.push(row.id);
+    byConv.set(row.conversation_id, list);
+  }
+
+  for (const [convId, ids] of byConv.entries()) {
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      {
+        type: 'message:unsent',
+        conversationId: convId,
+        messageIds: ids,
+      }
+    );
+  }
+
+  return deletedRows.map((r) => r.id);
+}
+
+// POST /api/messages/bulk-delete (multi-select delete: 'me', 'everyone', or 'unsend')
 router.post(
   '/bulk-delete',
   asyncHandler(async (req, res) => {
     const schema = z.object({
       messageIds: z.array(z.string().uuid()).min(1).max(100),
-      scope: z.enum(['me', 'everyone']).default('me'),
+      scope: z.enum(['me', 'everyone', 'unsend']).default('me'),
     });
     const { messageIds, scope } = schema.parse(req.body);
     const userId = req.user!.id;
@@ -478,6 +552,12 @@ router.post(
         [messageIds, userId]
       );
       res.json({ deletedIds: messageIds, scope: 'me' });
+      return;
+    }
+
+    if (scope === 'unsend') {
+      const deletedIds = await unsendMessages(messageIds, userId);
+      res.json({ deletedIds, scope: 'unsend' });
       return;
     }
 
@@ -513,6 +593,18 @@ router.post(
     }
 
     res.json({ deletedIds: deletedRes.rows.map((r) => r.id), scope: 'everyone' });
+  })
+);
+
+// POST /api/messages/:id/unsend (permanently remove own message from both sides with no placeholder)
+router.post(
+  '/:id/unsend',
+  asyncHandler(async (req, res) => {
+    const deletedIds = await unsendMessages([req.params.id], req.user!.id);
+    if (deletedIds.length === 0) {
+      throw new HttpError(404, 'Message not found or not owned by you.', 'NOT_FOUND');
+    }
+    res.json({ id: req.params.id, unsent: true });
   })
 );
 

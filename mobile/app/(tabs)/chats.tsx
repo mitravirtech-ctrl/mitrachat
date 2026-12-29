@@ -189,6 +189,24 @@ export default function ChatsScreen() {
 
   useEffect(() => {
     const unsub = subscribe((ev) => {
+      if (ev.type === 'presence:update' && ev.userId) {
+        // Update online status in-place without refetching the whole chat list
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.peer && c.peer.id === ev.userId
+              ? {
+                  ...c,
+                  peer: {
+                    ...c.peer,
+                    isOnline: Boolean(ev.isOnline),
+                    lastSeenAt: ev.lastSeenAt ?? c.peer.lastSeenAt,
+                  },
+                }
+              : c
+          )
+        );
+        return;
+      }
       if (ev.type === 'message:new' && ev.message && ev.conversationId) {
         // Update preview & move chat to top INSTANTLY (0ms) before server refresh
         setConversations((prev) => {
@@ -209,7 +227,7 @@ export default function ChatsScreen() {
           return [updated, ...prev.filter((c) => c.id !== ev.conversationId)];
         });
         loadChats();
-      } else if (['message:edited', 'message:deleted', 'presence:update'].includes(ev.type)) {
+      } else if (['message:edited', 'message:deleted', 'message:unsent'].includes(ev.type)) {
         loadChats();
       }
     });

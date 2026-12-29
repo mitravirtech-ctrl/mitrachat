@@ -37,7 +37,9 @@ import {
   getChatTypography,
   resolveFontFamily,
 } from '../../src/lib/chatTypography';
-import { ChatMessage } from '../../src/types';
+import { AttachmentAction, AttachmentSheet } from '../../src/components/AttachmentSheet';
+import { Avatar } from '../../src/components/Avatar';
+import { ChatMessage, ContactItem } from '../../src/types';
 
 const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
@@ -88,6 +90,23 @@ export default function ChatRoomScreen() {
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [selectedMsg, setSelectedMsg] = useState<ChatMessage | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [locationModalOpen, setLocationModalOpen] = useState(false);
+  const [locationInput, setLocationInput] = useState('');
+  const [contactModalOpen, setContactModalOpen] = useState(false);
+  const [contactQuery, setContactQuery] = useState('');
+  const [contactsList, setContactsList] = useState<ContactItem[]>([]);
+  const [manualContactName, setManualContactName] = useState('');
+  const [manualContactInfo, setManualContactInfo] = useState('');
+  const [viewerImageUrl, setViewerImageUrl] = useState<string | null>(null);
+  const selectionMode = selectedIds.length > 0;
+  const selectedMessages = messages.filter((m) => selectedIds.includes(m.id));
+  const allSelectedAreMine =
+    selectedMessages.length > 0 && selectedMessages.every((m) => m.senderId === user?.id);
+  const hasAnyUndeletedSelected = selectedMessages.some((m) => !m.deleted);
   const [peerTyping, setPeerTyping] = useState(false);
   const [peerId, setPeerId] = useState<string | null>(null);
   const [peerOnline, setPeerOnline] = useState(false);
@@ -97,6 +116,8 @@ export default function ChatRoomScreen() {
   const soundRef = useRef<Audio.Sound | null>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialScrolledRef = useRef(false);
+  const prevMsgCountRef = useRef(0);
 
   const loadConversationMeta = useCallback(async () => {
     try {
@@ -142,6 +163,30 @@ export default function ChatRoomScreen() {
   };
 
   useLayoutEffect(() => {
+    if (selectionMode) {
+      navigation.setOptions({
+        headerLeft: () => (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginRight: 8 }}>
+            <TouchableOpacity onPress={() => setSelectedIds([])} hitSlop={8}>
+              <Ionicons name="close" size={24} color={colors.text} />
+            </TouchableOpacity>
+            <Text style={{ color: colors.text, fontSize: 18, fontWeight: '700' }}>
+              {selectedIds.length} selected
+            </Text>
+          </View>
+        ),
+        headerTitle: () => null,
+        headerRight: () => (
+          <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+            <TouchableOpacity onPress={() => setBulkDeleteModalOpen(true)} hitSlop={8}>
+              <Ionicons name="trash-outline" size={23} color={colors.danger} />
+            </TouchableOpacity>
+          </View>
+        ),
+      });
+      return;
+    }
+
     const subtitle = peerTyping
       ? 'typing...'
       : peerOnline
@@ -153,6 +198,7 @@ export default function ChatRoomScreen() {
       : '';
 
     navigation.setOptions({
+      headerLeft: undefined,
       headerTitle: () => (
         <TouchableOpacity
           onPress={() => router.push({ pathname: '/chat/info/[id]', params: { id: conversationId } })}
@@ -206,7 +252,19 @@ export default function ChatRoomScreen() {
         </View>
       ),
     });
-  }, [navigation, title, type, peerId, peerOnline, peerLastSeen, peerTyping, conversationId, colors]);
+  }, [
+    navigation,
+    title,
+    type,
+    peerId,
+    peerOnline,
+    peerLastSeen,
+    peerTyping,
+    conversationId,
+    colors,
+    selectionMode,
+    selectedIds.length,
+  ]);
 
   useEffect(() => {
     loadConversationMeta();
@@ -250,6 +308,12 @@ export default function ChatRoomScreen() {
         setMessages((prev) =>
           prev.map((m) => (m.id === ev.messageId ? { ...m, deleted: true, body: '', attachments: [] } : m))
         );
+      } else if (ev.type === 'message:unsent') {
+        const ids = new Set<string>(
+          Array.isArray(ev.messageIds) ? ev.messageIds : ev.messageId ? [ev.messageId] : []
+        );
+        setMessages((prev) => prev.filter((m) => !ids.has(m.id)));
+        setSelectedIds((prev) => prev.filter((id) => !ids.has(id)));
       } else if (ev.type === 'message:delivered') {
         setMessages((prev) =>
           prev.map((m) =>
@@ -261,7 +325,41 @@ export default function ChatRoomScreen() {
           prev.map((m) => (m.senderId === user?.id ? { ...m, status: 'read' } : m))
         );
       } else if (ev.type === 'message:reaction') {
-        loadMessages();
+        if (ev.messageId && ev.emoji) {
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== ev.messageId) return m;
+              const isMe = ev.userId === user?.id;
+              const nextReactions = [...(m.reactions ?? [])];
+              const idx = nextReactions.findIndex((r) => r.emoji === ev.emoji);
+              if (ev.action === 'removed') {
+                if (idx >= 0) {
+                  const updatedCount = Math.max(0, nextReactions[idx].count - 1);
+                  if (updatedCount === 0) {
+                    nextReactions.splice(idx, 1);
+                  } else {
+                    nextReactions[idx] = {
+                      ...nextReactions[idx],
+                      count: updatedCount,
+                      reactedByMe: isMe ? false : nextReactions[idx].reactedByMe,
+                    };
+                  }
+                }
+              } else {
+                if (idx >= 0) {
+                  nextReactions[idx] = {
+                    ...nextReactions[idx],
+                    count: nextReactions[idx].count + 1,
+                    reactedByMe: isMe ? true : nextReactions[idx].reactedByMe,
+                  };
+                } else {
+                  nextReactions.push({ emoji: ev.emoji, count: 1, reactedByMe: isMe });
+                }
+              }
+              return { ...m, reactions: nextReactions };
+            })
+          );
+        }
       } else if (ev.type === 'typing' && ev.userId !== user?.id) {
         setPeerTyping(Boolean(ev.isTyping));
       }
@@ -366,7 +464,7 @@ export default function ChatRoomScreen() {
     fileName: string;
     mimeType: string;
     fileSizeBytes: number;
-    messageType: 'image' | 'video' | 'document' | 'voice';
+    messageType: 'image' | 'video' | 'document' | 'voice' | 'audio';
     durationMs?: number;
   }) => {
     setSending(true);
@@ -418,55 +516,70 @@ export default function ChatRoomScreen() {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images', 'videos'],
         allowsEditing: false,
+        allowsMultipleSelection: true,
+        selectionLimit: 10,
         quality: 0.85,
       });
-      if (result.canceled || !result.assets[0]) return;
-      const asset = result.assets[0];
-      const isVideo = asset.type === 'video';
+      if (result.canceled || !result.assets || result.assets.length === 0) return;
 
-      if (!isVideo) {
-        // Resize to 960px JPEG & send directly via server (fixes "Network request failed" on Android!)
-        setSending(true);
-        try {
-          const compressed = await ImageManipulator.manipulateAsync(
-            asset.uri,
-            [{ resize: { width: 960 } }],
-            {
-              compress: 0.72,
-              format: ImageManipulator.SaveFormat.JPEG,
-              base64: true,
+      setSending(true);
+      let failedCount = 0;
+      let lastError = '';
+      try {
+        for (const asset of result.assets) {
+          const isVideo = asset.type === 'video';
+          try {
+            if (!isVideo) {
+              // Resize to 960px JPEG & send directly via server (fixes "Network request failed" on Android!)
+              const compressed = await ImageManipulator.manipulateAsync(
+                asset.uri,
+                [{ resize: { width: 960 } }],
+                {
+                  compress: 0.72,
+                  format: ImageManipulator.SaveFormat.JPEG,
+                  base64: true,
+                }
+              );
+              if (!compressed.base64) {
+                throw new Error('Could not process selected photo.');
+              }
+              const res = await apiRequest<{ message: ChatMessage }>(
+                'POST',
+                `/api/messages/conversation/${conversationId}/photo`,
+                {
+                  base64: compressed.base64,
+                  contentType: 'image/jpeg',
+                  fileName: (asset.fileName || 'photo.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+                }
+              );
+              setMessages((prev) =>
+                prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+              );
+            } else {
+              await uploadAndSendMedia({
+                uri: asset.uri,
+                fileName: asset.fileName || 'video.mp4',
+                mimeType: asset.mimeType || 'video/mp4',
+                fileSizeBytes: asset.fileSize || 100000,
+                messageType: 'video',
+              });
             }
-          );
-          if (!compressed.base64) {
-            throw new Error('Could not process selected photo.');
+          } catch (err) {
+            failedCount += 1;
+            lastError = err instanceof Error ? err.message : 'Could not send file.';
           }
-          const res = await apiRequest<{ message: ChatMessage }>(
-            'POST',
-            `/api/messages/conversation/${conversationId}/photo`,
-            {
-              base64: compressed.base64,
-              contentType: 'image/jpeg',
-              fileName: (asset.fileName || 'photo.jpg').replace(/\.[^.]+$/, '') + '.jpg',
-            }
-          );
-          setMessages((prev) =>
-            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
-          );
-        } catch (err) {
-          Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not send photo.');
-        } finally {
-          setSending(false);
         }
-        return;
+        if (failedCount > 0) {
+          Alert.alert(
+            'Upload issue',
+            failedCount === result.assets.length
+              ? lastError || 'Could not send selected media.'
+              : `${failedCount} of ${result.assets.length} item(s) failed to send.`
+          );
+        }
+      } finally {
+        setSending(false);
       }
-
-      await uploadAndSendMedia({
-        uri: asset.uri,
-        fileName: asset.fileName || 'video.mp4',
-        mimeType: asset.mimeType || 'video/mp4',
-        fileSizeBytes: asset.fileSize || 100000,
-        messageType: 'video',
-      });
     } finally {
       setPickerActive(false);
     }
@@ -488,6 +601,174 @@ export default function ChatRoomScreen() {
     } finally {
       setPickerActive(false);
     }
+  };
+
+  const pickAudioFile = async () => {
+    setPickerActive(true);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'audio/*',
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets[0]) return;
+      const audio = res.assets[0];
+      await uploadAndSendMedia({
+        uri: audio.uri,
+        fileName: audio.name || 'audio.mp3',
+        mimeType: audio.mimeType || 'audio/mpeg',
+        fileSizeBytes: audio.size || 50000,
+        messageType: 'audio',
+      });
+    } finally {
+      setPickerActive(false);
+    }
+  };
+
+  const takePhoto = async () => {
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission needed', 'Allow camera access to take photos.');
+        return;
+      }
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      setSending(true);
+      try {
+        const compressed = await ImageManipulator.manipulateAsync(
+          asset.uri,
+          [{ resize: { width: 960 } }],
+          {
+            compress: 0.72,
+            format: ImageManipulator.SaveFormat.JPEG,
+            base64: true,
+          }
+        );
+        if (!compressed.base64) throw new Error('Could not process captured photo.');
+        const res = await apiRequest<{ message: ChatMessage }>(
+          'POST',
+          `/api/messages/conversation/${conversationId}/photo`,
+          {
+            base64: compressed.base64,
+            contentType: 'image/jpeg',
+            fileName: `camera-${Date.now()}.jpg`,
+          }
+        );
+        setMessages((prev) =>
+          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+        );
+      } catch (err) {
+        Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not send photo.');
+      } finally {
+        setSending(false);
+      }
+    } finally {
+      setPickerActive(false);
+    }
+  };
+
+  const sendStructuredText = async (body: string) => {
+    const clientMessageId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimistic: ChatMessage = {
+      id: clientMessageId,
+      conversationId,
+      senderId: user?.id || 'me',
+      senderName: user?.displayName || 'You',
+      recipientId: peerId,
+      clientMessageId,
+      messageType: 'text',
+      body,
+      deleted: false,
+      replyToMessageId: null,
+      replyPreview: null,
+      forwardedFromMessageId: null,
+      editedAt: null,
+      createdAt: new Date().toISOString(),
+      attachments: [],
+      reactions: [],
+      status: 'sent',
+    };
+    setMessages((prev) => [...prev, optimistic]);
+    try {
+      const res = await apiRequest<{ message: ChatMessage }>(
+        'POST',
+        `/api/messages/conversation/${conversationId}`,
+        { clientMessageId, messageType: 'text', body }
+      );
+      setMessages((prev) => {
+        const alreadyReal = prev.some((m) => m.id === res.message.id);
+        if (alreadyReal) return prev.filter((m) => m.id !== clientMessageId);
+        return prev.map((m) =>
+          m.id === clientMessageId || m.clientMessageId === clientMessageId ? res.message : m
+        );
+      });
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== clientMessageId));
+      Alert.alert('Send failed', err instanceof Error ? err.message : 'Unable to send message.');
+    }
+  };
+
+  const loadShareContacts = useCallback(async (q = '') => {
+    try {
+      const path =
+        q.trim().length >= 2
+          ? `/api/users/search?q=${encodeURIComponent(q.trim())}`
+          : '/api/users/discover';
+      const res = await apiRequest<{ users: ContactItem[] }>('GET', path);
+      setContactsList(res.users);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleAttachmentAction = (action: AttachmentAction) => {
+    if (action === 'document') pickDocument();
+    else if (action === 'camera') takePhoto();
+    else if (action === 'gallery') pickImage();
+    else if (action === 'audio') pickAudioFile();
+    else if (action === 'location') {
+      setLocationInput('');
+      setLocationModalOpen(true);
+    } else if (action === 'contact') {
+      setContactQuery('');
+      setManualContactName('');
+      setManualContactInfo('');
+      setContactModalOpen(true);
+      loadShareContacts('');
+    }
+  };
+
+  const handleSendLocation = () => {
+    const raw = locationInput.trim();
+    if (!raw) {
+      Alert.alert('Location required', 'Enter a place name, address, or paste a Google Maps link.');
+      return;
+    }
+    const isUrl = /^https?:\/\//i.test(raw);
+    const label = isUrl ? 'Shared Location' : raw;
+    const url = isUrl
+      ? raw
+      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(raw)}`;
+    setLocationModalOpen(false);
+    setLocationInput('');
+    sendStructuredText(`📍 Location\n${label}\n${url}`);
+  };
+
+  const handleSendContact = (name: string, info: string) => {
+    const cleanName = name.trim();
+    const cleanInfo = info.trim();
+    if (!cleanName) {
+      Alert.alert('Name required', 'Enter a contact name.');
+      return;
+    }
+    setContactModalOpen(false);
+    sendStructuredText(`👤 Contact\n${cleanName}${cleanInfo ? `\n${cleanInfo}` : ''}`);
   };
 
   const toggleRecording = async () => {
@@ -545,7 +826,6 @@ export default function ChatRoomScreen() {
     setSelectedMsg(null);
     try {
       await apiRequest('POST', `/api/messages/${messageId}/reactions`, { emoji });
-      await loadMessages();
     } catch {
       // ignore
     }
@@ -560,6 +840,55 @@ export default function ChatRoomScreen() {
       );
     } catch (err) {
       Alert.alert('Delete failed', err instanceof Error ? err.message : 'Unable to delete.');
+    }
+  };
+
+  const toggleSelectMessage = (messageId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId]
+    );
+  };
+
+  const handleUnsend = async (messageId: string) => {
+    setSelectedMsg(null);
+    if (messageId.startsWith('local-')) return;
+    try {
+      await apiRequest('POST', `/api/messages/${messageId}/unsend`, {});
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      setSelectedIds((prev) => prev.filter((id) => id !== messageId));
+    } catch (err) {
+      Alert.alert('Unsend failed', err instanceof Error ? err.message : 'Unable to unsend message.');
+    }
+  };
+
+  const handleBulkDelete = async (scope: 'me' | 'everyone' | 'unsend') => {
+    const validIds = selectedIds.filter((id) => !id.startsWith('local-'));
+    if (validIds.length === 0) {
+      setSelectedIds([]);
+      setBulkDeleteModalOpen(false);
+      return;
+    }
+    setBulkDeleting(true);
+    try {
+      const res = await apiRequest<{ deletedIds: string[]; scope: string }>(
+        'POST',
+        '/api/messages/bulk-delete',
+        { messageIds: validIds, scope }
+      );
+      const affected = new Set(res.deletedIds ?? validIds);
+      if (scope === 'me' || scope === 'unsend') {
+        setMessages((prev) => prev.filter((m) => !affected.has(m.id)));
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (affected.has(m.id) ? { ...m, deleted: true, body: '', attachments: [] } : m))
+        );
+      }
+      setSelectedIds([]);
+      setBulkDeleteModalOpen(false);
+    } catch (err) {
+      Alert.alert('Delete failed', err instanceof Error ? err.message : 'Unable to delete messages.');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -650,7 +979,18 @@ export default function ChatRoomScreen() {
           data={messages}
           keyExtractor={(item) => item.id}
           contentContainerStyle={{ padding: 12, paddingBottom: 20 }}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          onContentSizeChange={() => {
+            if (!initialScrolledRef.current && messages.length > 0) {
+              initialScrolledRef.current = true;
+              prevMsgCountRef.current = messages.length;
+              listRef.current?.scrollToEnd({ animated: false });
+            } else if (messages.length > prevMsgCountRef.current) {
+              prevMsgCountRef.current = messages.length;
+              listRef.current?.scrollToEnd({ animated: true });
+            } else {
+              prevMsgCountRef.current = messages.length;
+            }
+          }}
           renderItem={({ item }) => {
             if (item.messageType === 'system') {
               return (
@@ -662,6 +1002,7 @@ export default function ChatRoomScreen() {
               );
             }
             const isMine = item.senderId === user?.id;
+            const isSelected = selectedIds.includes(item.id);
             const bubbleBg = isMine ? colors.bubbleOutgoing : colors.bubbleIncoming;
             const textColor = isMine ? colors.bubbleOutgoingText : colors.bubbleIncomingText;
             const att = item.attachments[0];
@@ -675,9 +1016,40 @@ export default function ChatRoomScreen() {
             return (
               <TouchableOpacity
                 activeOpacity={0.85}
-                onLongPress={() => !item.deleted && setSelectedMsg(item)}
-                style={[styles.msgRow, isMine ? { justifyContent: 'flex-end' } : { justifyContent: 'flex-start' }]}
+                onPress={() => {
+                  if (selectionMode) {
+                    toggleSelectMessage(item.id);
+                  }
+                }}
+                onLongPress={() => {
+                  if (selectionMode) {
+                    toggleSelectMessage(item.id);
+                  } else {
+                    setSelectedMsg(item);
+                  }
+                }}
+                style={[
+                  styles.msgRow,
+                  selectionMode ? { alignItems: 'center' } : null,
+                  isSelected
+                    ? {
+                        backgroundColor: colors.primaryLight,
+                        borderRadius: 12,
+                        paddingHorizontal: 6,
+                        paddingVertical: 2,
+                      }
+                    : null,
+                  isMine ? { justifyContent: selectionMode ? 'space-between' : 'flex-end' } : { justifyContent: 'flex-start' },
+                ]}
               >
+                {selectionMode ? (
+                  <Ionicons
+                    name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                    size={22}
+                    color={isSelected ? colors.primary : colors.textMuted}
+                    style={{ marginRight: 8 }}
+                  />
+                ) : null}
                 <View
                   style={[
                     styles.bubble,
@@ -712,17 +1084,39 @@ export default function ChatRoomScreen() {
                   ) : (
                     <>
                       {att && item.messageType === 'image' && att.url ? (
-                        <Image source={{ uri: att.url }} style={styles.msgImage} resizeMode="cover" />
+                        <TouchableOpacity
+                          activeOpacity={0.9}
+                          onPress={() => {
+                            if (selectionMode) {
+                              toggleSelectMessage(item.id);
+                            } else {
+                              setViewerImageUrl(att.url!);
+                            }
+                          }}
+                          onLongPress={() => {
+                            if (selectionMode) {
+                              toggleSelectMessage(item.id);
+                            } else {
+                              setSelectedMsg(item);
+                            }
+                          }}
+                        >
+                          <Image source={{ uri: att.url }} style={styles.msgImage} resizeMode="cover" />
+                        </TouchableOpacity>
                       ) : null}
-                      {att && item.messageType === 'voice' && att.url ? (
+                      {att && (item.messageType === 'voice' || item.messageType === 'audio') && att.url ? (
                         <TouchableOpacity style={styles.mediaBtn} onPress={() => playAudio(item.id, att.url!)}>
                           <Ionicons
                             name={playingId === item.id ? 'pause-circle' : 'play-circle'}
                             size={30}
                             color={textColor}
                           />
-                          <Text style={{ color: textColor, fontSize: 13 }}>
-                            {playingId === item.id ? 'Playing voice note...' : 'Voice message'}
+                          <Text style={{ color: textColor, fontSize: 13, flexShrink: 1 }} numberOfLines={1}>
+                            {playingId === item.id
+                              ? 'Playing...'
+                              : item.messageType === 'audio'
+                              ? att.fileName
+                              : 'Voice message'}
                           </Text>
                         </TouchableOpacity>
                       ) : null}
@@ -738,7 +1132,50 @@ export default function ChatRoomScreen() {
                           </Text>
                         </TouchableOpacity>
                       ) : null}
-                      {item.body ? (
+                      {item.body && item.body.startsWith('📍 Location\n') ? (() => {
+                        const parts = item.body.split('\n');
+                        const locLabel = parts[1] || 'Shared Location';
+                        const locUrl = parts[2] || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(locLabel)}`;
+                        return (
+                          <TouchableOpacity
+                            style={[styles.cardBubble, { borderColor: isMine ? 'rgba(255,255,255,0.28)' : colors.border }]}
+                            onPress={() => Linking.openURL(locUrl)}
+                          >
+                            <View style={[styles.cardIconCircle, { backgroundColor: '#1FA855' }]}>
+                              <Ionicons name="location" size={22} color="#FFFFFF" />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: textColor, fontSize: 14, fontWeight: '700' }} numberOfLines={2}>
+                                {locLabel}
+                              </Text>
+                              <Text style={{ color: textColor, fontSize: 11.5, opacity: 0.78, marginTop: 2 }}>
+                                Tap to open in Google Maps
+                              </Text>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })() : item.body && item.body.startsWith('👤 Contact\n') ? (() => {
+                        const parts = item.body.split('\n');
+                        const cName = parts[1] || 'Contact';
+                        const cInfo = parts[2] || '';
+                        return (
+                          <View style={[styles.cardBubble, { borderColor: isMine ? 'rgba(255,255,255,0.28)' : colors.border }]}>
+                            <View style={[styles.cardIconCircle, { backgroundColor: '#00A5F4' }]}>
+                              <Ionicons name="person" size={20} color="#FFFFFF" />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Text style={{ color: textColor, fontSize: 14.5, fontWeight: '700' }} numberOfLines={1}>
+                                {cName}
+                              </Text>
+                              {cInfo ? (
+                                <Text style={{ color: textColor, fontSize: 12, opacity: 0.8, marginTop: 1 }} numberOfLines={1}>
+                                  {cInfo}
+                                </Text>
+                              ) : null}
+                            </View>
+                          </View>
+                        );
+                      })() : item.body ? (
                         <Text
                           style={[
                             styles.msgText,
@@ -813,20 +1250,26 @@ export default function ChatRoomScreen() {
 
       <View style={styles.inputBar}>
         <View style={[styles.inputPill, { backgroundColor: colors.surface }]}>
-          <TouchableOpacity onPress={pickImage} style={styles.pillIcon} disabled={sending}>
-            <Ionicons name="image-outline" size={22} color={colors.textSecondary} />
-          </TouchableOpacity>
           <TextInput
-            style={[styles.input, { color: colors.text }]}
+            style={[styles.input, { color: colors.text, paddingLeft: 12 }]}
             value={text}
             onChangeText={handleTextChange}
             placeholder="Message"
             placeholderTextColor={colors.textMuted}
             multiline
           />
-          <TouchableOpacity onPress={pickDocument} style={styles.pillIcon} disabled={sending}>
+          <TouchableOpacity
+            onPress={() => setAttachSheetOpen(true)}
+            style={styles.pillIcon}
+            disabled={sending}
+          >
             <Ionicons name="attach-outline" size={23} color={colors.textSecondary} />
           </TouchableOpacity>
+          {text.trim().length === 0 ? (
+            <TouchableOpacity onPress={takePhoto} style={styles.pillIcon} disabled={sending}>
+              <Ionicons name="camera-outline" size={22} color={colors.textSecondary} />
+            </TouchableOpacity>
+          ) : null}
         </View>
         {text.trim().length > 0 ? (
           <TouchableOpacity
@@ -850,50 +1293,352 @@ export default function ChatRoomScreen() {
       <Modal visible={Boolean(selectedMsg)} transparent animationType="fade" onRequestClose={() => setSelectedMsg(null)}>
         <TouchableOpacity style={styles.modalBackdrop} activeOpacity={1} onPress={() => setSelectedMsg(null)}>
           <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
-            <View style={styles.emojiBar}>
-              {QUICK_EMOJIS.map((em) => (
-                <TouchableOpacity key={em} onPress={() => selectedMsg && handleReact(selectedMsg.id, em)}>
-                  <Text style={{ fontSize: 26 }}>{em}</Text>
+            {selectedMsg && !selectedMsg.deleted ? (
+              <>
+                <View style={styles.emojiBar}>
+                  {QUICK_EMOJIS.map((em) => (
+                    <TouchableOpacity key={em} onPress={() => selectedMsg && handleReact(selectedMsg.id, em)}>
+                      <Text style={{ fontSize: 26 }}>{em}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <TouchableOpacity
+                  style={styles.sheetItem}
+                  onPress={() => {
+                    if (selectedMsg) setReplyTo(selectedMsg);
+                    setSelectedMsg(null);
+                  }}
+                >
+                  <Ionicons name="arrow-undo-outline" size={20} color={colors.text} />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Reply</Text>
                 </TouchableOpacity>
-              ))}
-            </View>
+                {selectedMsg.senderId === user?.id && selectedMsg.messageType === 'text' ? (
+                  <TouchableOpacity
+                    style={styles.sheetItem}
+                    onPress={() => {
+                      setEditingMsg(selectedMsg);
+                      setText(selectedMsg.body);
+                      setSelectedMsg(null);
+                    }}
+                  >
+                    <Ionicons name="create-outline" size={20} color={colors.text} />
+                    <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Edit</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
+            ) : null}
             <TouchableOpacity
               style={styles.sheetItem}
               onPress={() => {
-                if (selectedMsg) setReplyTo(selectedMsg);
+                if (selectedMsg) {
+                  setSelectedIds([selectedMsg.id]);
+                }
                 setSelectedMsg(null);
               }}
             >
-              <Ionicons name="arrow-undo-outline" size={20} color={colors.text} />
-              <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Reply</Text>
+              <Ionicons name="checkmark-circle-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Select multiple</Text>
             </TouchableOpacity>
-            {selectedMsg?.senderId === user?.id && selectedMsg?.messageType === 'text' ? (
-              <TouchableOpacity
-                style={styles.sheetItem}
-                onPress={() => {
-                  setEditingMsg(selectedMsg);
-                  setText(selectedMsg.body);
-                  setSelectedMsg(null);
-                }}
-              >
-                <Ionicons name="create-outline" size={20} color={colors.text} />
-                <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Edit</Text>
-              </TouchableOpacity>
-            ) : null}
             <TouchableOpacity style={styles.sheetItem} onPress={() => selectedMsg && handleDeleteForMe(selectedMsg.id)}>
               <Ionicons name="trash-outline" size={20} color={colors.danger} />
               <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '600' }}>Delete for me</Text>
             </TouchableOpacity>
-            {selectedMsg?.senderId === user?.id ? (
+            {selectedMsg?.senderId === user?.id && !selectedMsg?.deleted ? (
               <TouchableOpacity
                 style={styles.sheetItem}
                 onPress={() => selectedMsg && handleDeleteForEveryone(selectedMsg.id)}
               >
                 <Ionicons name="trash" size={20} color={colors.danger} />
-                <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Delete for everyone</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Delete for everyone</Text>
+                  <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
+                    Shows &quot;This message was deleted&quot; on both sides
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : null}
+            {selectedMsg?.senderId === user?.id ? (
+              <TouchableOpacity
+                style={styles.sheetItem}
+                onPress={() => selectedMsg && handleUnsend(selectedMsg.id)}
+              >
+                <Ionicons name="remove-circle-outline" size={20} color={colors.danger} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Unsend</Text>
+                  <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
+                    Removes from both sides — no &quot;deleted&quot; shown
+                  </Text>
+                </View>
               </TouchableOpacity>
             ) : null}
           </View>
+        </TouchableOpacity>
+      </Modal>
+
+      <Modal
+        visible={bulkDeleteModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !bulkDeleting && setBulkDeleteModalOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => !bulkDeleting && setBulkDeleteModalOpen(false)}
+        >
+          <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
+            <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800', marginBottom: 4 }}>
+              Delete {selectedIds.length} message{selectedIds.length === 1 ? '' : 's'}?
+            </Text>
+            <TouchableOpacity
+              style={styles.sheetItem}
+              disabled={bulkDeleting}
+              onPress={() => handleBulkDelete('me')}
+            >
+              <Ionicons name="trash-outline" size={20} color={colors.danger} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '600' }}>Delete for me</Text>
+                <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>Hides selected messages only for you</Text>
+              </View>
+            </TouchableOpacity>
+            {allSelectedAreMine && hasAnyUndeletedSelected ? (
+              <TouchableOpacity
+                style={styles.sheetItem}
+                disabled={bulkDeleting}
+                onPress={() => handleBulkDelete('everyone')}
+              >
+                <Ionicons name="trash" size={20} color={colors.danger} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Delete for everyone</Text>
+                  <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
+                    Shows &quot;This message was deleted&quot; on both sides
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : null}
+            {allSelectedAreMine ? (
+              <TouchableOpacity
+                style={styles.sheetItem}
+                disabled={bulkDeleting}
+                onPress={() => handleBulkDelete('unsend')}
+              >
+                <Ionicons name="remove-circle-outline" size={20} color={colors.danger} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.danger, fontSize: 15, fontWeight: '700' }}>Unsend</Text>
+                  <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
+                    Removes from both sides — no &quot;deleted&quot; shown
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <Text style={{ color: colors.textMuted, fontSize: 12, paddingVertical: 4 }}>
+                Select only your own messages to use Delete for everyone or Unsend.
+              </Text>
+            )}
+            <TouchableOpacity
+              style={[styles.sheetItem, { justifyContent: 'center', marginTop: 4 }]}
+              disabled={bulkDeleting}
+              onPress={() => setBulkDeleteModalOpen(false)}
+            >
+              {bulkDeleting ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Text style={{ color: colors.textSecondary, fontSize: 15, fontWeight: '600' }}>Cancel</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+      {/* Full-screen WhatsApp-style Photo Viewer */}
+      <Modal
+        visible={Boolean(viewerImageUrl)}
+        transparent={false}
+        animationType="fade"
+        onRequestClose={() => setViewerImageUrl(null)}
+      >
+        <View style={styles.viewerBackdrop}>
+          <View style={styles.viewerHeader}>
+            <TouchableOpacity onPress={() => setViewerImageUrl(null)} hitSlop={10} style={styles.viewerBtn}>
+              <Ionicons name="close" size={28} color="#FFFFFF" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => viewerImageUrl && Linking.openURL(viewerImageUrl)}
+              hitSlop={10}
+              style={styles.viewerBtn}
+            >
+              <Ionicons name="open-outline" size={24} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+          {viewerImageUrl ? (
+            <Image
+              source={{ uri: viewerImageUrl }}
+              style={styles.viewerImage}
+              resizeMode="contain"
+            />
+          ) : null}
+        </View>
+      </Modal>
+
+      <AttachmentSheet
+        visible={attachSheetOpen}
+        onClose={() => setAttachSheetOpen(false)}
+        onSelect={handleAttachmentAction}
+      />
+
+      {/* Share Location Modal */}
+      <Modal
+        visible={locationModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLocationModalOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setLocationModalOpen(false)}
+        >
+          <TouchableOpacity activeOpacity={1} style={[styles.sheet, { backgroundColor: colors.surface }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={[styles.cardIconCircle, { backgroundColor: '#1FA855' }]}>
+                <Ionicons name="location" size={20} color="#FFFFFF" />
+              </View>
+              <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800', flex: 1 }}>
+                Share Location
+              </Text>
+              <TouchableOpacity onPress={() => setLocationModalOpen(false)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={[
+                styles.modalInput,
+                { color: colors.text, borderColor: colors.border, backgroundColor: colors.inputBg },
+              ]}
+              value={locationInput}
+              onChangeText={setLocationInput}
+              placeholder="Enter place, address, or Google Maps link"
+              placeholderTextColor={colors.textMuted}
+              autoFocus
+            />
+            <TouchableOpacity
+              style={[styles.modalSecondaryBtn, { borderColor: colors.border }]}
+              onPress={() => Linking.openURL('https://maps.google.com')}
+            >
+              <Ionicons name="map-outline" size={18} color="#1FA855" />
+              <Text style={{ color: colors.text, fontSize: 14, fontWeight: '600' }}>
+                Open Google Maps to copy link
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modalPrimaryBtn, { backgroundColor: '#1FA855' }]}
+              onPress={handleSendLocation}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Send Location</Text>
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* Share Contact Modal */}
+      <Modal
+        visible={contactModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setContactModalOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setContactModalOpen(false)}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={[styles.sheet, { backgroundColor: colors.surface, maxHeight: '78%' }]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={[styles.cardIconCircle, { backgroundColor: '#00A5F4' }]}>
+                <Ionicons name="person" size={20} color="#FFFFFF" />
+              </View>
+              <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800', flex: 1 }}>
+                Share Contact
+              </Text>
+              <TouchableOpacity onPress={() => setContactModalOpen(false)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            <TextInput
+              style={[
+                styles.modalInput,
+                { color: colors.text, borderColor: colors.border, backgroundColor: colors.inputBg },
+              ]}
+              value={contactQuery}
+              onChangeText={(q) => {
+                setContactQuery(q);
+                loadShareContacts(q);
+              }}
+              placeholder="Search MitraChat contacts..."
+              placeholderTextColor={colors.textMuted}
+            />
+
+            <FlatList
+              data={contactsList}
+              keyExtractor={(c) => c.id}
+              style={{ maxHeight: 200 }}
+              ListEmptyComponent={
+                <Text style={{ color: colors.textMuted, fontSize: 13, textAlign: 'center', paddingVertical: 12 }}>
+                  No contacts found. You can enter one manually below.
+                </Text>
+              }
+              renderItem={({ item: c }) => (
+                <TouchableOpacity
+                  style={[styles.sheetItem, { paddingVertical: 8 }]}
+                  onPress={() => handleSendContact(c.displayName, `@${c.uniqueHandle}`)}
+                >
+                  <Avatar name={c.displayName} uri={c.avatarUrl} size={38} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '600' }}>
+                      {c.displayName}
+                    </Text>
+                    <Text style={{ color: colors.textMuted, fontSize: 12 }}>@{c.uniqueHandle}</Text>
+                  </View>
+                  <Ionicons name="send" size={18} color={colors.primary} />
+                </TouchableOpacity>
+              )}
+            />
+
+            <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: 10, gap: 8 }}>
+              <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '700' }}>
+                Or share manually
+              </Text>
+              <TextInput
+                style={[
+                  styles.modalInput,
+                  { color: colors.text, borderColor: colors.border, backgroundColor: colors.inputBg },
+                ]}
+                value={manualContactName}
+                onChangeText={setManualContactName}
+                placeholder="Name (e.g. Rahul Sharma)"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TextInput
+                style={[
+                  styles.modalInput,
+                  { color: colors.text, borderColor: colors.border, backgroundColor: colors.inputBg },
+                ]}
+                value={manualContactInfo}
+                onChangeText={setManualContactInfo}
+                placeholder="Phone number or handle"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TouchableOpacity
+                style={[styles.modalPrimaryBtn, { backgroundColor: '#00A5F4' }]}
+                onPress={() => handleSendContact(manualContactName, manualContactInfo)}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '700' }}>Send Contact</Text>
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
         </TouchableOpacity>
       </Modal>
     </KeyboardAvoidingView>
@@ -974,4 +1719,61 @@ const styles = StyleSheet.create({
   sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
   emojiBar: { flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 10 },
   sheetItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+  cardBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 4,
+    minWidth: 190,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  cardIconCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalInput: {
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 14.5,
+  },
+  modalPrimaryBtn: {
+    paddingVertical: 13,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  modalSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  viewerBackdrop: {
+    flex: 1,
+    backgroundColor: '#000000',
+  },
+  viewerHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingTop: Platform.OS === 'ios' ? 50 : 18,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  viewerBtn: {
+    padding: 6,
+  },
+  viewerImage: {
+    flex: 1,
+    width: '100%',
+  },
 });
