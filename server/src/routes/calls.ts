@@ -111,8 +111,8 @@ router.post(
 
     sendPushToUsers({
       userIds: [data.calleeId],
-      title: `Incoming ${data.callType === 'video' ? 'Video' : 'Audio'} Call`,
-      body: `${req.user!.displayName} is calling you on MitraChat`,
+      title: data.callType === 'video' ? 'Incoming video call' : 'Incoming voice call',
+      body: 'MitraChat · Tap to answer',
       channelId: 'calls',
       data: { type: 'incoming_call', callId: call.id, callType: data.callType, callerName: req.user!.displayName },
     }).catch(() => {});

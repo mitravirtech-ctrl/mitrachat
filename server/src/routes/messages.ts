@@ -267,6 +267,13 @@ router.post(
       message,
     });
 
+    sendPushToUsers({
+      userIds: otherMemberIds,
+      title: 'MitraChat',
+      body: 'You have a new message',
+      data: { type: 'message', conversationId: convId, messageId: insertedId },
+    }).catch(() => {});
+
     res.status(201).json({ message });
   })
 );
@@ -400,17 +407,11 @@ router.post(
       message,
     });
 
-    // Send push notifications to other members (best-effort)
-    const preview =
-      data.messageType === 'text'
-        ? data.body.slice(0, 100)
-        : data.messageType === 'voice'
-        ? 'Voice message'
-        : `Sent a ${data.messageType}`;
+    // Send discreet push notification to other members (hide sender name & message text for privacy)
     sendPushToUsers({
       userIds: otherMemberIds,
-      title: req.user!.displayName,
-      body: preview,
+      title: 'MitraChat',
+      body: 'You have a new message',
       data: { type: 'message', conversationId: convId, messageId: insertedId },
     }).catch(() => {});
 
