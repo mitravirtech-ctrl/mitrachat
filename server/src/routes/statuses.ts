@@ -21,8 +21,20 @@ router.post(
       audioObjectKey: z.string().trim().max(400).optional().nullable(),
       audioTitle: z.string().trim().max(160).optional().nullable(),
       durationSeconds: z.number().int().min(1).max(180).optional().nullable(),
+      trimStartSeconds: z.number().int().min(0).max(600).default(0),
+      filterName: z.string().trim().max(24).default('normal'),
     });
-    const { base64, contentType, fileName, body, audioObjectKey, audioTitle, durationSeconds } = schema.parse(req.body);
+    const {
+      base64,
+      contentType,
+      fileName,
+      body,
+      audioObjectKey,
+      audioTitle,
+      durationSeconds,
+      trimStartSeconds,
+      filterName,
+    } = schema.parse(req.body);
     const cleaned = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
     const buffer = Buffer.from(cleaned, 'base64');
     if (buffer.length === 0) {
@@ -33,10 +45,19 @@ router.post(
     await uploadBuffer({ objectKey, contentType, body: buffer });
 
     const result = await query(
-      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, audio_object_key, audio_title, duration_seconds, expires_at)
-       VALUES ($1, 'image', $2, '#000000', $3, $4, $5, $6, NOW() + INTERVAL '24 hours')
-       RETURNING id, status_type, body, bg_color, audio_title, duration_seconds, trim_start_seconds, expires_at, created_at`,
-      [req.user!.id, body.trim(), objectKey, audioObjectKey ?? null, audioTitle ?? null, durationSeconds ?? null]
+      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, audio_object_key, audio_title, duration_seconds, trim_start_seconds, filter_name, expires_at)
+       VALUES ($1, 'image', $2, '#000000', $3, $4, $5, $6, $7, $8, NOW() + INTERVAL '24 hours')
+       RETURNING id, status_type, body, bg_color, audio_title, duration_seconds, trim_start_seconds, filter_name, expires_at, created_at`,
+      [
+        req.user!.id,
+        body.trim(),
+        objectKey,
+        audioObjectKey ?? null,
+        audioTitle ?? null,
+        durationSeconds ?? null,
+        trimStartSeconds ?? 0,
+        filterName || 'normal',
+      ]
     );
 
     const mediaUrl = await createPresignedDownloadUrl({ objectKey, expiresInSeconds: 86400 }).catch(() => null);
@@ -89,6 +110,7 @@ router.get(
       audio_title: string | null;
       duration_seconds: number | null;
       trim_start_seconds: number | null;
+      filter_name: string | null;
       expires_at: Date;
       created_at: Date;
       display_name: string;
@@ -100,6 +122,7 @@ router.get(
     }>(
       `SELECT s.id, s.user_id, s.status_type, s.body, s.bg_color, s.media_object_key,
               s.audio_object_key, s.audio_title, s.duration_seconds, COALESCE(s.trim_start_seconds, 0) AS trim_start_seconds,
+              COALESCE(s.filter_name, 'normal') AS filter_name,
               s.expires_at, s.created_at,
               p.display_name, p.avatar_object_key,
               (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id) AS view_count,
@@ -166,6 +189,7 @@ router.get(
         audioTitle: r.audio_title ?? null,
         durationSeconds: r.duration_seconds ?? null,
         trimStartSeconds: Number(r.trim_start_seconds ?? 0),
+        filterName: r.filter_name || 'normal',
         expiresAt: r.expires_at,
         createdAt: r.created_at,
         viewCount: Number(r.view_count),

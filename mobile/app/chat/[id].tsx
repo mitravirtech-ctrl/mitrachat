@@ -21,6 +21,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as DocumentPicker from 'expo-document-picker';
 import { Audio } from 'expo-av';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { useSocket } from '../../src/contexts/SocketContext';
@@ -118,6 +119,33 @@ export default function ChatRoomScreen() {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialScrolledRef = useRef(false);
   const prevMsgCountRef = useRef(0);
+  const hasCachedMsgsRef = useRef(false);
+  const msgCacheKey = `mitrachat_cached_msgs_${conversationId}`;
+
+  // Load cached messages IMMEDIATELY (0ms) so old chats never vanish while connecting / offline!
+  useEffect(() => {
+    hasCachedMsgsRef.current = false;
+    AsyncStorage.getItem(msgCacheKey)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as ChatMessage[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hasCachedMsgsRef.current = true;
+          setMessages((prev) => (prev.length === 0 ? parsed : prev));
+          setLoading(false);
+        }
+      })
+      .catch(() => {});
+  }, [msgCacheKey]);
+
+  // Persist latest 80 real messages to AsyncStorage so chats always stay available offline
+  useEffect(() => {
+    if (messages.length === 0) return;
+    const realMsgs = messages.filter((m) => !m.id.startsWith('local-')).slice(-80);
+    if (realMsgs.length > 0) {
+      AsyncStorage.setItem(msgCacheKey, JSON.stringify(realMsgs)).catch(() => {});
+    }
+  }, [messages, msgCacheKey]);
 
   const loadConversationMeta = useCallback(async () => {
     try {
@@ -144,7 +172,10 @@ export default function ChatRoomScreen() {
       setMessages(res.messages);
       await apiRequest('POST', `/api/conversations/${conversationId}/read`, {}).catch(() => {});
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to load messages.');
+      // Keep showing cached old messages silently when offline / server waking up
+      if (!hasCachedMsgsRef.current) {
+        Alert.alert('Offline', err instanceof Error ? err.message : 'Unable to load messages.');
+      }
     } finally {
       setLoading(false);
     }

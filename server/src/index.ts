@@ -77,7 +77,8 @@ async function ensurePrivacyColumns() {
          ADD COLUMN IF NOT EXISTS audio_object_key TEXT,
          ADD COLUMN IF NOT EXISTS audio_title TEXT,
          ADD COLUMN IF NOT EXISTS duration_seconds INTEGER,
-         ADD COLUMN IF NOT EXISTS trim_start_seconds INTEGER NOT NULL DEFAULT 0`
+         ADD COLUMN IF NOT EXISTS trim_start_seconds INTEGER NOT NULL DEFAULT 0,
+         ADD COLUMN IF NOT EXISTS filter_name TEXT NOT NULL DEFAULT 'normal'`
     );
     await query(`
       DO $$

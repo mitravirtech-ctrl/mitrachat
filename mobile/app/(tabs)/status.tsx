@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Dimensions,
   FlatList,
   Image,
   Modal,
   RefreshControl,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -38,6 +40,7 @@ interface StatusItem {
   audioTitle?: string | null;
   durationSeconds?: number | null;
   trimStartSeconds?: number;
+  filterName?: string;
   expiresAt: string;
   createdAt: string;
   viewCount: number;
@@ -53,7 +56,31 @@ interface StatusViewer {
   viewedAt: string;
 }
 
+interface ContactStatusGroup {
+  userId: string;
+  displayName: string;
+  avatarUrl: string | null;
+  items: StatusItem[];
+  latestAt: string;
+  hasUnviewed: boolean;
+}
+
 const BG_COLORS = ['#008069', '#1D4ED8', '#7C3AED', '#BE123C', '#C2410C', '#0F172A'];
+
+const PHOTO_FILTERS: Array<{ key: string; label: string; tint: string }> = [
+  { key: 'normal', label: 'Normal', tint: 'transparent' },
+  { key: 'warm', label: 'Warm', tint: 'rgba(255, 165, 60, 0.22)' },
+  { key: 'cool', label: 'Cool', tint: 'rgba(56, 189, 248, 0.22)' },
+  { key: 'vintage', label: 'Vintage', tint: 'rgba(180, 130, 70, 0.30)' },
+  { key: 'rose', label: 'Rose', tint: 'rgba(244, 63, 94, 0.20)' },
+  { key: 'fade', label: 'Fade', tint: 'rgba(255, 255, 255, 0.24)' },
+  { key: 'emerald', label: 'Fresh', tint: 'rgba(16, 185, 129, 0.20)' },
+  { key: 'moody', label: 'Moody', tint: 'rgba(15, 23, 42, 0.38)' },
+];
+
+function getFilterTint(key?: string | null): string {
+  return PHOTO_FILTERS.find((f) => f.key === (key || 'normal'))?.tint ?? 'transparent';
+}
 
 function timeAgo(iso: string) {
   const diffMin = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
@@ -62,6 +89,8 @@ function timeAgo(iso: string) {
   const h = Math.floor(diffMin / 60);
   return `${h}h ago`;
 }
+
+const SCREEN_WIDTH = Dimensions.get('window').width;
 
 export default function StatusScreen() {
   const { user } = useAuth();
@@ -72,35 +101,193 @@ export default function StatusScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  // Text status composer
   const [composerOpen, setComposerOpen] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [bgIndex, setBgIndex] = useState(0);
 
-  const [viewing, setViewing] = useState<StatusItem | null>(null);
+  // Multi-status & multi-contact WhatsApp story viewer
+  const [allQueues, setAllQueues] = useState<StatusItem[][]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [viewerIndex, setViewerIndex] = useState(0);
+  const viewerQueue = allQueues[queueIndex] ?? [];
+  const viewing = viewerQueue[viewerIndex] ?? null;
+
+  const [progress, setProgress] = useState(0); // 0..1 for current status segment
   const [imgLoading, setImgLoading] = useState(false);
   const [imgError, setImgError] = useState<string | null>(null);
-  const [imgZoom, setImgZoom] = useState(1);
   const [viewersOpen, setViewersOpen] = useState(false);
   const [viewers, setViewers] = useState<StatusViewer[]>([]);
   const [loadingViewers, setLoadingViewers] = useState(false);
+  const [myListOpen, setMyListOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
 
-  // Video status & Photo+Song composer state
+  // Audio / Video playback refs
   const [statusMuted, setStatusMuted] = useState(false);
   const bgSoundRef = useRef<Audio.Sound | null>(null);
+  const previewSoundRef = useRef<Audio.Sound | null>(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
   const videoRef = useRef<Video | null>(null);
+  const previewVideoRef = useRef<Video | null>(null);
 
+  // Photo (+ Filter + Text Overlay + Song Trim) composer state
   const [photoDraft, setPhotoDraft] = useState<{ uri: string; fileName: string } | null>(null);
   const [photoCaption, setPhotoCaption] = useState('');
+  const [photoFilter, setPhotoFilter] = useState('normal');
   const [pickedSong, setPickedSong] = useState<{ uri: string; name: string; mimeType: string } | null>(null);
+  const [songStartSec, setSongStartSec] = useState('0');
+  const [songDurationSec, setSongDurationSec] = useState('30');
 
+  // Video (Start + Duration trim) composer state
   const [videoDraft, setVideoDraft] = useState<{ uri: string; fileName: string; mimeType: string } | null>(null);
   const [videoCaption, setVideoCaption] = useState('');
   const [videoDurationSec, setVideoDurationSec] = useState('30');
   const [videoStartSec, setVideoStartSec] = useState('0');
 
-  // Auto-play background song when viewing a Photo Status with audio
+  const loadStatuses = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ myStatuses: StatusItem[]; recentStatuses: StatusItem[] }>(
+        'GET',
+        '/api/statuses'
+      );
+      setMyStatuses(res.myStatuses);
+      setRecentStatuses(res.recentStatuses);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadStatuses();
+    }, [loadStatuses])
+  );
+
+  // Group other users' statuses by userId so ALL statuses per contact appear in one sequential queue
+  const contactGroups = useMemo<ContactStatusGroup[]>(() => {
+    const map = new Map<string, StatusItem[]>();
+    for (const st of recentStatuses) {
+      const list = map.get(st.userId) ?? [];
+      list.push(st);
+      map.set(st.userId, list);
+    }
+    const groups: ContactStatusGroup[] = [];
+    for (const [uid, items] of map.entries()) {
+      // Chronological order inside viewer (oldest -> newest, just like WhatsApp)
+      const sorted = [...items].sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      );
+      const latest = sorted[sorted.length - 1];
+      groups.push({
+        userId: uid,
+        displayName: latest.displayName,
+        avatarUrl: latest.avatarUrl,
+        items: sorted,
+        latestAt: latest.createdAt,
+        hasUnviewed: sorted.some((s) => !s.viewedByMe),
+      });
+    }
+    return groups.sort(
+      (a, b) => new Date(b.latestAt).getTime() - new Date(a.latestAt).getTime()
+    );
+  }, [recentStatuses]);
+
+  const closeViewer = useCallback(() => {
+    setAllQueues([]);
+    setQueueIndex(0);
+    setViewerIndex(0);
+    setProgress(0);
+    setViewersOpen(false);
+    setReplyText('');
+  }, []);
+
+  const openQueue = useCallback(
+    (items: StatusItem[], startIdx = 0, queues?: StatusItem[][], startQueueIdx = 0) => {
+      if (items.length === 0) return;
+      setImgError(null);
+      setProgress(0);
+      setAllQueues(queues && queues.length > 0 ? queues : [items]);
+      setQueueIndex(queues && queues.length > 0 ? startQueueIdx : 0);
+      setViewerIndex(Math.min(Math.max(0, startIdx), items.length - 1));
+    },
+    []
+  );
+
+  const goNext = useCallback(() => {
+    if (viewerIndex < viewerQueue.length - 1) {
+      setImgError(null);
+      setProgress(0);
+      setViewerIndex((i) => i + 1);
+    } else if (queueIndex < allQueues.length - 1) {
+      // Seamlessly move to the NEXT person's statuses (just like WhatsApp!)
+      setImgError(null);
+      setProgress(0);
+      setQueueIndex((q) => q + 1);
+      setViewerIndex(0);
+    } else {
+      closeViewer();
+    }
+  }, [viewerIndex, viewerQueue.length, queueIndex, allQueues.length, closeViewer]);
+
+  const goPrev = useCallback(() => {
+    if (viewerIndex > 0) {
+      setImgError(null);
+      setProgress(0);
+      setViewerIndex((i) => i - 1);
+    } else if (queueIndex > 0) {
+      // Seamlessly jump back to the PREVIOUS person's last status (just like WhatsApp!)
+      const prevItems = allQueues[queueIndex - 1] ?? [];
+      setImgError(null);
+      setProgress(0);
+      setQueueIndex((q) => q - 1);
+      setViewerIndex(Math.max(0, prevItems.length - 1));
+    } else {
+      setProgress(0);
+    }
+  }, [viewerIndex, queueIndex, allQueues]);
+
+  // Mark status as viewed when opening each item in the queue
+  useEffect(() => {
+    if (!viewing) return;
+    setImgLoading(viewing.statusType === 'image' && Boolean(viewing.mediaUrl));
+    if (viewing.userId !== user?.id && !viewing.viewedByMe) {
+      apiRequest('POST', `/api/statuses/${viewing.id}/view`, {})
+        .then(() => {
+          setRecentStatuses((prev) =>
+            prev.map((s) => (s.id === viewing.id ? { ...s, viewedByMe: true } : s))
+          );
+        })
+        .catch(() => {});
+    }
+  }, [viewing?.id, user?.id]);
+
+  // Progress bar timer + auto-advance for Text & Photo statuses (Video advances via playback position)
+  useEffect(() => {
+    if (!viewing || viewersOpen) return;
+    if (viewing.statusType === 'video') return;
+    const totalSec =
+      viewing.durationSeconds && viewing.durationSeconds > 0
+        ? viewing.durationSeconds
+        : viewing.audioUrl
+        ? 30
+        : 6;
+    const totalMs = totalSec * 1000;
+    const startTime = Date.now();
+    setProgress(0);
+    const interval = setInterval(() => {
+      const elapsed = Date.now() - startTime;
+      const pct = Math.min(1, elapsed / totalMs);
+      setProgress(pct);
+      if (pct >= 1) {
+        clearInterval(interval);
+        goNext();
+      }
+    }, 80);
+    return () => clearInterval(interval);
+  }, [viewing?.id, viewersOpen, goNext]);
+
+  // Auto-play background song when viewing a Photo Status with audio (honoring start & duration!)
   useEffect(() => {
     let cancelled = false;
     const stopPrev = async () => {
@@ -111,11 +298,18 @@ export default function StatusScreen() {
     };
     stopPrev();
     if (viewing && viewing.statusType === 'image' && viewing.audioUrl) {
+      const startMs = Math.max(0, (viewing.trimStartSeconds ?? 0) * 1000);
+      const endMs = viewing.durationSeconds ? startMs + viewing.durationSeconds * 1000 : null;
       Audio.setAudioModeAsync({ playsInSilentModeIOS: true })
         .then(() =>
           Audio.Sound.createAsync(
             { uri: viewing.audioUrl! },
-            { shouldPlay: true, isLooping: true, isMuted: statusMuted }
+            {
+              shouldPlay: true,
+              positionMillis: startMs,
+              isLooping: !endMs,
+              isMuted: statusMuted,
+            }
           )
         )
         .then(({ sound }) => {
@@ -123,6 +317,13 @@ export default function StatusScreen() {
             sound.unloadAsync().catch(() => {});
           } else {
             bgSoundRef.current = sound;
+            if (endMs) {
+              sound.setOnPlaybackStatusUpdate((st) => {
+                if (st.isLoaded && st.positionMillis >= endMs) {
+                  sound.setPositionAsync(startMs).catch(() => {});
+                }
+              });
+            }
           }
         })
         .catch(() => {});
@@ -139,11 +340,56 @@ export default function StatusScreen() {
     }
   }, [statusMuted]);
 
+  // Stop song preview when leaving Photo composer
+  useEffect(() => {
+    if (!photoDraft && previewSoundRef.current) {
+      previewSoundRef.current.unloadAsync().catch(() => {});
+      previewSoundRef.current = null;
+      setPreviewPlaying(false);
+    }
+  }, [photoDraft]);
+
+  const togglePreviewSong = async () => {
+    if (!pickedSong) return;
+    try {
+      if (previewPlaying && previewSoundRef.current) {
+        await previewSoundRef.current.stopAsync().catch(() => {});
+        await previewSoundRef.current.unloadAsync().catch(() => {});
+        previewSoundRef.current = null;
+        setPreviewPlaying(false);
+        return;
+      }
+      if (previewSoundRef.current) {
+        await previewSoundRef.current.unloadAsync().catch(() => {});
+      }
+      const startMs = Math.max(0, (parseInt(songStartSec, 10) || 0) * 1000);
+      const durMs = Math.max(1, (parseInt(songDurationSec, 10) || 30) * 1000);
+      const endMs = startMs + durMs;
+      await Audio.setAudioModeAsync({ playsInSilentModeIOS: true });
+      const { sound } = await Audio.Sound.createAsync(
+        { uri: pickedSong.uri },
+        { shouldPlay: true, positionMillis: startMs }
+      );
+      previewSoundRef.current = sound;
+      setPreviewPlaying(true);
+      sound.setOnPlaybackStatusUpdate((st) => {
+        if (st.isLoaded && st.positionMillis >= endMs) {
+          sound.stopAsync().catch(() => {});
+          setPreviewPlaying(false);
+        }
+      });
+    } catch {
+      setPreviewPlaying(false);
+    }
+  };
+
   const toggleLike = async (item: StatusItem) => {
     const nextLiked = !item.likedByMe;
     const nextCount = Math.max(0, (item.likeCount ?? 0) + (nextLiked ? 1 : -1));
-    setViewing((prev) =>
-      prev && prev.id === item.id ? { ...prev, likedByMe: nextLiked, likeCount: nextCount } : prev
+    setAllQueues((prev) =>
+      prev.map((q) =>
+        q.map((s) => (s.id === item.id ? { ...s, likedByMe: nextLiked, likeCount: nextCount } : s))
+      )
     );
     try {
       const res = await apiRequest<{ liked: boolean; likeCount: number }>(
@@ -151,10 +397,12 @@ export default function StatusScreen() {
         `/api/statuses/${item.id}/like`,
         {}
       );
-      setViewing((prev) =>
-        prev && prev.id === item.id
-          ? { ...prev, likedByMe: res.liked, likeCount: res.likeCount }
-          : prev
+      setAllQueues((prev) =>
+        prev.map((q) =>
+          q.map((s) =>
+            s.id === item.id ? { ...s, likedByMe: res.liked, likeCount: res.likeCount } : s
+          )
+        )
       );
       loadStatuses();
     } catch {
@@ -177,26 +425,25 @@ export default function StatusScreen() {
 
   const sendStatusReply = async () => {
     if (!viewing || !replyText.trim() || viewing.userId === user?.id) return;
-    const text = replyText.trim();
     setSendingReply(true);
     try {
-      const conv = await apiRequest<{ conversationId: string }>(
-        'POST',
-        '/api/conversations/direct',
-        { peerUserId: viewing.userId }
-      );
-      const quote =
+      const convRes = await apiRequest<{ conversationId: string }>('POST', '/api/conversations/direct', {
+        peerUserId: viewing.userId,
+      });
+      const label =
         viewing.statusType === 'text'
           ? `"${viewing.body.slice(0, 40)}"`
+          : viewing.statusType === 'video'
+          ? 'your video status'
           : 'your photo status';
-      await apiRequest('POST', `/api/messages/conversation/${conv.conversationId}`, {
+      await apiRequest('POST', `/api/messages/conversation/${convRes.conversationId}`, {
         messageType: 'text',
-        body: `Replied to ${quote}: ${text}`,
+        body: `Replied to ${label}: ${replyText.trim()}`,
       });
       setReplyText('');
-      Alert.alert('Reply Sent', `Your comment was sent to ${viewing.displayName}.`);
+      Alert.alert('Sent!', `Your reply was sent to ${viewing.displayName}.`);
     } catch (err) {
-      Alert.alert('Failed', err instanceof Error ? err.message : 'Unable to send reply.');
+      Alert.alert('Reply failed', err instanceof Error ? err.message : 'Unable to send reply.');
     } finally {
       setSendingReply(false);
     }
@@ -206,10 +453,7 @@ export default function StatusScreen() {
     setViewersOpen(true);
     setLoadingViewers(true);
     try {
-      const res = await apiRequest<{ viewers: StatusViewer[] }>(
-        'GET',
-        `/api/statuses/${statusId}/viewers`
-      );
+      const res = await apiRequest<{ viewers: StatusViewer[] }>('GET', `/api/statuses/${statusId}/viewers`);
       setViewers(res.viewers);
     } catch {
       setViewers([]);
@@ -217,25 +461,6 @@ export default function StatusScreen() {
       setLoadingViewers(false);
     }
   };
-
-  const loadStatuses = useCallback(async () => {
-    try {
-      const res = await apiRequest<{ myStatuses: StatusItem[]; recentStatuses: StatusItem[] }>(
-        'GET',
-        '/api/statuses'
-      );
-      setMyStatuses(res.myStatuses);
-      setRecentStatuses(res.recentStatuses);
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadStatuses();
-    }, [loadStatuses])
-  );
 
   const postTextStatus = async () => {
     const body = draftText.trim();
@@ -260,8 +485,8 @@ export default function StatusScreen() {
   const openMediaChoice = () => {
     Alert.alert('Add Status', 'Choose what you want to share (24 hours):', [
       { text: 'Cancel', style: 'cancel' },
-      { text: '📷 Photo (+ optional Song)', onPress: pickPhotoForStatus },
-      { text: '🎥 Video (set time)', onPress: pickVideoForStatus },
+      { text: '📷 Photo (Filter + Text + Song)', onPress: pickPhotoForStatus },
+      { text: '🎥 Video (set start & time)', onPress: pickVideoForStatus },
     ]);
   };
 
@@ -281,7 +506,10 @@ export default function StatusScreen() {
       if (result.canceled || !result.assets[0]) return;
       const asset = result.assets[0];
       setPhotoCaption('');
+      setPhotoFilter('normal');
       setPickedSong(null);
+      setSongStartSec('0');
+      setSongDurationSec('30');
       setPhotoDraft({
         uri: asset.uri,
         fileName: (asset.fileName || 'status.jpg').replace(/\.[^.]+$/, '') + '.jpg',
@@ -305,6 +533,8 @@ export default function StatusScreen() {
         name: song.name || 'Song.mp3',
         mimeType: song.mimeType || 'audio/mpeg',
       });
+      setSongStartSec('0');
+      setSongDurationSec('30');
     } finally {
       setPickerActive(false);
     }
@@ -313,9 +543,17 @@ export default function StatusScreen() {
   const submitPhotoStatus = async () => {
     if (!photoDraft) return;
     setUploading(true);
+    if (previewSoundRef.current) {
+      await previewSoundRef.current.unloadAsync().catch(() => {});
+      previewSoundRef.current = null;
+      setPreviewPlaying(false);
+    }
     try {
       let audioObjectKey: string | null = null;
       let audioTitle: string | null = null;
+      let durationSeconds: number | null = null;
+      let trimStartSeconds = 0;
+
       if (pickedSong) {
         const allowedAudio = [
           'audio/mpeg',
@@ -335,6 +573,8 @@ export default function StatusScreen() {
         await uploadFileToPresignedUrl(signed.uploadUrl, pickedSong.uri, ct);
         audioObjectKey = signed.objectKey;
         audioTitle = pickedSong.name.replace(/\.[^.]+$/, '');
+        trimStartSeconds = Math.max(0, parseInt(songStartSec, 10) || 0);
+        durationSeconds = Math.min(180, Math.max(1, parseInt(songDurationSec, 10) || 30));
       }
 
       const compressed = await ImageManipulator.manipulateAsync(
@@ -357,15 +597,21 @@ export default function StatusScreen() {
         body: photoCaption.trim(),
         audioObjectKey,
         audioTitle,
+        durationSeconds,
+        trimStartSeconds,
+        filterName: photoFilter,
       });
 
       setPhotoDraft(null);
       setPickedSong(null);
       setPhotoCaption('');
+      setPhotoFilter('normal');
       await loadStatuses();
       Alert.alert(
         'Status Posted',
-        audioTitle ? 'Your photo status with song is now live!' : 'Your photo status is now live for 24 hours!'
+        audioTitle
+          ? `Your photo status with song (${durationSeconds}s) is now live!`
+          : 'Your photo status is now live for 24 hours!'
       );
     } catch (err) {
       Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not post photo status.');
@@ -439,28 +685,41 @@ export default function StatusScreen() {
     }
   };
 
-  const openViewer = async (item: StatusItem) => {
-    setImgError(null);
-    setImgZoom(1);
-    setImgLoading(item.statusType === 'image' && Boolean(item.mediaUrl));
-    setViewing(item);
-    if (item.userId !== user?.id && !item.viewedByMe) {
-      await apiRequest('POST', `/api/statuses/${item.id}/view`, {}).catch(() => {});
-      loadStatuses();
-    }
-  };
-
   const deleteStatus = async (id: string) => {
     await apiRequest('DELETE', `/api/statuses/${id}`).catch(() => {});
-    setViewing(null);
+    setMyStatuses((prev) => prev.filter((s) => s.id !== id));
+    setAllQueues((prev) => {
+      const next = prev
+        .map((q) => q.filter((s) => s.id !== id))
+        .filter((q) => q.length > 0);
+      if (next.length === 0) {
+        setQueueIndex(0);
+        setViewerIndex(0);
+      } else {
+        const clampedQ = Math.min(queueIndex, next.length - 1);
+        setQueueIndex(clampedQ);
+        setViewerIndex((vi) => Math.min(vi, next[clampedQ].length - 1));
+      }
+      return next;
+    });
     loadStatuses();
   };
+
+  const myChronological = useMemo(
+    () =>
+      [...myStatuses].sort(
+        (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+      ),
+    [myStatuses]
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       <TouchableOpacity
         style={[styles.row, { backgroundColor: colors.surface }]}
-        onPress={() => (myStatuses.length > 0 ? openViewer(myStatuses[0]) : setComposerOpen(true))}
+        onPress={() =>
+          myChronological.length > 0 ? openQueue(myChronological, 0) : openMediaChoice()
+        }
       >
         <View style={[styles.ring, { borderColor: myStatuses.length > 0 ? colors.fab : 'transparent' }]}>
           <Avatar name={user?.displayName || 'Me'} uri={user?.avatarUrl} size={50} />
@@ -472,17 +731,26 @@ export default function StatusScreen() {
           <Text style={[styles.name, { color: colors.text }]}>My status</Text>
           <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
             {myStatuses.length > 0
-              ? `${myStatuses.length} active · ${myStatuses[0].viewCount} views · ${timeAgo(myStatuses[0].createdAt)}`
-              : 'Tap to add status update (24h)'}
+              ? `${myStatuses.length} ${myStatuses.length === 1 ? 'update' : 'updates'} · ${timeAgo(myStatuses[0].createdAt)}`
+              : 'Tap to add photo, video or song status (24h)'}
           </Text>
         </View>
+        {myStatuses.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => setMyListOpen(true)}
+            style={{ padding: 8 }}
+            hitSlop={8}
+          >
+            <Ionicons name="ellipsis-vertical" size={20} color={colors.textSecondary} />
+          </TouchableOpacity>
+        ) : null}
       </TouchableOpacity>
 
       <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>RECENT UPDATES</Text>
 
       <FlatList
-        data={recentStatuses}
-        keyExtractor={(item) => item.id}
+        data={contactGroups}
+        keyExtractor={(g) => g.userId}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -502,29 +770,42 @@ export default function StatusScreen() {
             </Text>
           </View>
         }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={[styles.row, { backgroundColor: colors.surface }]}
-            onPress={() => openViewer(item)}
-          >
-            <View style={[styles.ring, { borderColor: item.viewedByMe ? colors.textMuted : colors.fab }]}>
-              <Avatar name={item.displayName} uri={item.avatarUrl} size={48} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.name, { color: colors.text }]}>{item.displayName}</Text>
-              <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
-                {item.statusType === 'video'
-                  ? `🎥 Video${item.durationSeconds ? ` (${item.durationSeconds}s)` : ''}`
-                  : item.statusType === 'image'
-                  ? item.audioTitle
-                    ? `📷 Photo · ♪ ${item.audioTitle}`
-                    : '📷 Photo'
-                  : item.body.slice(0, 32)}{' '}
-                · {timeAgo(item.createdAt)}
-              </Text>
-            </View>
-          </TouchableOpacity>
-        )}
+        renderItem={({ item: g, index: gIdx }) => {
+          const latest = g.items[g.items.length - 1];
+          const previewLabel =
+            g.items.length > 1
+              ? `${g.items.length} updates`
+              : latest.statusType === 'video'
+              ? `🎥 Video${latest.durationSeconds ? ` (${latest.durationSeconds}s)` : ''}`
+              : latest.statusType === 'image'
+              ? latest.audioTitle
+                ? `📷 Photo · ♪ ${latest.audioTitle}`
+                : '📷 Photo'
+              : latest.body.slice(0, 32);
+          return (
+            <TouchableOpacity
+              style={[styles.row, { backgroundColor: colors.surface }]}
+              onPress={() =>
+                openQueue(
+                  g.items,
+                  0,
+                  contactGroups.map((cg) => cg.items),
+                  gIdx
+                )
+              }
+            >
+              <View style={[styles.ring, { borderColor: g.hasUnviewed ? colors.fab : colors.textMuted }]}>
+                <Avatar name={g.displayName} uri={g.avatarUrl} size={48} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.name, { color: colors.text }]}>{g.displayName}</Text>
+                <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
+                  {previewLabel} · {timeAgo(g.latestAt)}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          );
+        }}
       />
 
       <TouchableOpacity
@@ -544,6 +825,91 @@ export default function StatusScreen() {
           <Ionicons name="camera" size={24} color="#FFFFFF" />
         )}
       </TouchableOpacity>
+
+      {/* My Statuses Manager Sheet (shows ALL your posted statuses individually!) */}
+      <Modal
+        visible={myListOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMyListOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.sheetBackdrop}
+          activeOpacity={1}
+          onPress={() => setMyListOpen(false)}
+        >
+          <View style={[styles.viewersSheet, { backgroundColor: colors.surface }]}>
+            <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
+              <Ionicons name="albums-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800', flex: 1 }}>
+                My statuses ({myChronological.length})
+              </Text>
+              <TouchableOpacity onPress={() => setMyListOpen(false)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <FlatList
+              data={myChronological}
+              keyExtractor={(s) => s.id}
+              renderItem={({ item, index }) => (
+                <TouchableOpacity
+                  style={[styles.viewerRow, { borderBottomColor: colors.border }]}
+                  onPress={() => {
+                    setMyListOpen(false);
+                    openQueue(myChronological, index);
+                  }}
+                >
+                  {item.statusType === 'image' && item.mediaUrl ? (
+                    <Image source={{ uri: item.mediaUrl }} style={styles.myThumb} />
+                  ) : (
+                    <View
+                      style={[
+                        styles.myThumb,
+                        {
+                          backgroundColor: item.statusType === 'text' ? item.bgColor : '#111827',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={item.statusType === 'video' ? 'videocam' : 'text'}
+                        size={20}
+                        color="#FFFFFF"
+                      />
+                    </View>
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontSize: 14.5, fontWeight: '700' }} numberOfLines={1}>
+                      {item.statusType === 'video'
+                        ? `Video${item.durationSeconds ? ` (${item.durationSeconds}s)` : ''}`
+                        : item.statusType === 'image'
+                        ? item.audioTitle
+                          ? `Photo · ♪ ${item.audioTitle}`
+                          : item.body || 'Photo status'
+                        : item.body}
+                    </Text>
+                    <Text style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>
+                      {item.viewCount} views · {timeAgo(item.createdAt)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={() =>
+                      Alert.alert('Delete status?', 'Remove this status update?', [
+                        { text: 'Cancel', style: 'cancel' },
+                        { text: 'Delete', style: 'destructive', onPress: () => deleteStatus(item.id) },
+                      ])
+                    }
+                    style={{ padding: 6 }}
+                  >
+                    <Ionicons name="trash-outline" size={20} color={colors.danger} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              )}
+            />
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Text Status Composer */}
       <Modal visible={composerOpen} animationType="slide" onRequestClose={() => setComposerOpen(false)}>
@@ -580,14 +946,28 @@ export default function StatusScreen() {
         </View>
       </Modal>
 
-      {/* Full-Screen Status Viewer */}
-      <Modal visible={Boolean(viewing)} animationType="fade" onRequestClose={() => setViewing(null)}>
+      {/* Full-Screen Multi-Status WhatsApp Story Viewer */}
+      <Modal visible={Boolean(viewing)} animationType="fade" onRequestClose={closeViewer}>
         {viewing ? (
-          <TouchableOpacity
-            activeOpacity={1}
-            style={[styles.viewer, { backgroundColor: viewing.statusType === 'text' ? viewing.bgColor : '#000000' }]}
-            onPress={() => setViewing(null)}
+          <View
+            style={[
+              styles.viewer,
+              { backgroundColor: viewing.statusType === 'text' ? viewing.bgColor : '#000000' },
+            ]}
           >
+            {/* Segmented Progress Bars (1 per status!) */}
+            <View style={styles.progressRow}>
+              {viewerQueue.map((st, idx) => {
+                const fill =
+                  idx < viewerIndex ? 1 : idx === viewerIndex ? progress : 0;
+                return (
+                  <View key={st.id} style={styles.progressTrack}>
+                    <View style={[styles.progressFill, { width: `${Math.round(fill * 100)}%` }]} />
+                  </View>
+                );
+              })}
+            </View>
+
             <View style={styles.viewerTop}>
               <Avatar name={viewing.displayName} uri={viewing.avatarUrl} size={38} />
               <View style={{ flex: 1 }}>
@@ -595,10 +975,7 @@ export default function StatusScreen() {
                   {viewing.userId === user?.id ? 'My status' : viewing.displayName}
                 </Text>
                 <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 12 }}>
-                  {timeAgo(viewing.createdAt)}
-                  {viewing.statusType === 'video' && viewing.durationSeconds
-                    ? ` · ${viewing.durationSeconds}s`
-                    : ''}
+                  {timeAgo(viewing.createdAt)} · {viewerIndex + 1}/{viewerQueue.length}
                 </Text>
               </View>
               {(viewing.statusType === 'video' || viewing.audioUrl) ? (
@@ -615,12 +992,19 @@ export default function StatusScreen() {
                   <Ionicons name="trash-outline" size={22} color="#FFFFFF" />
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity onPress={() => setViewing(null)} style={{ padding: 6 }}>
+              <TouchableOpacity onPress={closeViewer} style={{ padding: 6 }}>
                 <Ionicons name="close" size={26} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.viewerBody}>
+            <TouchableOpacity
+              activeOpacity={1}
+              style={styles.viewerBody}
+              onPress={(e) => {
+                if (e.nativeEvent.locationX < SCREEN_WIDTH * 0.35) goPrev();
+                else goNext();
+              }}
+            >
               {viewing.statusType === 'video' ? (
                 viewing.mediaUrl ? (
                   <>
@@ -629,17 +1013,19 @@ export default function StatusScreen() {
                       source={{ uri: viewing.mediaUrl }}
                       style={styles.viewerImg}
                       resizeMode={ResizeMode.CONTAIN}
-                      shouldPlay
+                      shouldPlay={!viewersOpen}
                       isMuted={statusMuted}
                       positionMillis={(viewing.trimStartSeconds ?? 0) * 1000}
                       onPlaybackStatusUpdate={(st) => {
                         if (!st.isLoaded) return;
                         const startMs = (viewing.trimStartSeconds ?? 0) * 1000;
-                        const maxMs = viewing.durationSeconds
-                          ? startMs + viewing.durationSeconds * 1000
-                          : null;
-                        if (maxMs && st.positionMillis >= maxMs) {
-                          videoRef.current?.setPositionAsync(startMs).catch(() => {});
+                        const durMs = viewing.durationSeconds
+                          ? viewing.durationSeconds * 1000
+                          : st.durationMillis ?? 30000;
+                        const elapsed = Math.max(0, st.positionMillis - startMs);
+                        setProgress(Math.min(1, elapsed / Math.max(1000, durMs)));
+                        if (elapsed >= durMs || st.didJustFinish) {
+                          goNext();
                         }
                       }}
                     />
@@ -659,10 +1045,7 @@ export default function StatusScreen() {
                   <>
                     <Image
                       source={{ uri: viewing.mediaUrl }}
-                      style={[
-                        styles.viewerImg,
-                        { transform: [{ scale: imgZoom }] },
-                      ]}
+                      style={styles.viewerImg}
                       resizeMode="contain"
                       onLoadStart={() => setImgLoading(true)}
                       onLoadEnd={() => setImgLoading(false)}
@@ -671,6 +1054,28 @@ export default function StatusScreen() {
                         setImgError(e.nativeEvent?.error || 'Failed to load image');
                       }}
                     />
+                    {/* Applied Filter Tint Overlay */}
+                    {viewing.filterName && viewing.filterName !== 'normal' ? (
+                      <View
+                        pointerEvents="none"
+                        style={[
+                          StyleSheet.absoluteFillObject,
+                          { backgroundColor: getFilterTint(viewing.filterName) },
+                        ]}
+                      />
+                    ) : null}
+                    {imgLoading ? (
+                      <ActivityIndicator
+                        size="large"
+                        color="#FFFFFF"
+                        style={{ position: 'absolute' }}
+                      />
+                    ) : null}
+                    {viewing.body ? (
+                      <View style={styles.photoTextOverlay}>
+                        <Text style={styles.photoTextOverlayLabel}>{viewing.body}</Text>
+                      </View>
+                    ) : null}
                     {viewing.audioTitle ? (
                       <View style={styles.musicPill}>
                         <Ionicons name="musical-notes" size={15} color="#FFFFFF" />
@@ -679,66 +1084,16 @@ export default function StatusScreen() {
                         </Text>
                       </View>
                     ) : null}
-                    {viewing.body ? (
-                      <View style={[styles.captionOverlay, { bottom: viewing.audioTitle ? 102 : 66 }]}>
-                        <Text style={styles.captionText}>{viewing.body}</Text>
-                      </View>
-                    ) : null}
-                    {imgLoading ? (
-                      <ActivityIndicator
-                        size="large"
-                        color="#FFFFFF"
-                        style={{ position: 'absolute' }}
-                      />
-                    ) : (
-                      <View style={styles.zoomBar}>
-                        <TouchableOpacity
-                          style={styles.zoomBtn}
-                          onPress={() => setImgZoom((z) => Math.max(1, +(z - 0.4).toFixed(1)))}
-                        >
-                          <Ionicons name="remove" size={20} color="#FFFFFF" />
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.zoomBtn}
-                          onPress={() => setImgZoom((z) => (z === 1 ? 2 : 1))}
-                        >
-                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
-                            {imgZoom.toFixed(1)}×
-                          </Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.zoomBtn}
-                          onPress={() => setImgZoom((z) => Math.min(3.4, +(z + 0.4).toFixed(1)))}
-                        >
-                          <Ionicons name="add" size={20} color="#FFFFFF" />
-                        </TouchableOpacity>
-                      </View>
-                    )}
                   </>
                 ) : (
-                  <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 20 }}>
-                    <Ionicons name="image-outline" size={48} color="rgba(255,255,255,0.65)" />
-                    <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, textAlign: 'center' }}>
-                      {imgError
-                        ? `Could not load status: ${imgError}`
-                        : 'Status photo URL missing. Pull down to refresh.'}
-                    </Text>
-                    <TouchableOpacity
-                      style={styles.viewerFooter}
-                      onPress={() => {
-                        setImgError(null);
-                        loadStatuses();
-                      }}
-                    >
-                      <Ionicons name="refresh" size={16} color="#FFFFFF" />
-                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>Retry</Text>
-                    </TouchableOpacity>
-                  </View>
+                  <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14, textAlign: 'center' }}>
+                    {imgError || 'Status photo unavailable.'}
+                  </Text>
                 )
               ) : (
                 <Text style={styles.viewerText}>{viewing.body}</Text>
               )}
-            </View>
+            </TouchableOpacity>
 
             {viewing.userId === user?.id ? (
               <View style={styles.myFooterBar}>
@@ -801,11 +1156,11 @@ export default function StatusScreen() {
                 </TouchableOpacity>
               </View>
             )}
-          </TouchableOpacity>
+          </View>
         ) : null}
       </Modal>
 
-      {/* Photo (+ optional Song) Status Composer Modal */}
+      {/* Photo (+ Filter + Text Overlay + Song Start/Duration Trim) Composer Modal */}
       <Modal
         visible={Boolean(photoDraft)}
         animationType="slide"
@@ -824,26 +1179,120 @@ export default function StatusScreen() {
               </Text>
             </TouchableOpacity>
           </View>
-          {photoDraft ? (
-            <Image source={{ uri: photoDraft.uri }} style={styles.previewMedia} resizeMode="contain" />
-          ) : null}
+
+          <View style={styles.previewStage}>
+            {photoDraft ? (
+              <>
+                <Image source={{ uri: photoDraft.uri }} style={styles.previewMedia} resizeMode="contain" />
+                {photoFilter !== 'normal' ? (
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      StyleSheet.absoluteFillObject,
+                      { backgroundColor: getFilterTint(photoFilter) },
+                    ]}
+                  />
+                ) : null}
+                {photoCaption.trim().length > 0 ? (
+                  <View pointerEvents="none" style={styles.photoTextOverlay}>
+                    <Text style={styles.photoTextOverlayLabel}>{photoCaption}</Text>
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+
+          {/* Filter Picker Strip */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterStrip}
+          >
+            {PHOTO_FILTERS.map((f) => {
+              const active = photoFilter === f.key;
+              return (
+                <TouchableOpacity
+                  key={f.key}
+                  style={[styles.filterChip, active && { borderColor: colors.fab, backgroundColor: 'rgba(37,211,102,0.2)' }]}
+                  onPress={() => setPhotoFilter(f.key)}
+                >
+                  <View
+                    style={[
+                      styles.filterSwatch,
+                      { backgroundColor: f.tint === 'transparent' ? '#64748B' : f.tint },
+                    ]}
+                  />
+                  <Text style={styles.filterLabel}>{f.label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          {/* Song Trim Controls (Start from + Duration + Preview!) */}
           {pickedSong ? (
-            <View style={styles.selectedSongBar}>
-              <Ionicons name="musical-notes" size={18} color="#25D366" />
-              <Text style={{ color: '#FFFFFF', flex: 1, fontSize: 13 }} numberOfLines={1}>
-                {pickedSong.name}
-              </Text>
-              <TouchableOpacity onPress={() => setPickedSong(null)}>
-                <Ionicons name="close-circle" size={20} color="rgba(255,255,255,0.7)" />
-              </TouchableOpacity>
+            <View style={styles.timeControls}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <TouchableOpacity onPress={togglePreviewSong} style={styles.playMiniBtn}>
+                  <Ionicons name={previewPlaying ? 'pause' : 'play'} size={15} color="#FFFFFF" />
+                </TouchableOpacity>
+                <Text style={{ color: '#FFFFFF', flex: 1, fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+                  ♪ {pickedSong.name}
+                </Text>
+                <TouchableOpacity onPress={() => setPickedSong(null)}>
+                  <Ionicons name="close-circle" size={20} color="rgba(255,255,255,0.7)" />
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.timeLabel}>Song start from (sec):</Text>
+              <View style={styles.timeChipsRow}>
+                {['0', '10', '20', '30', '45', '60'].map((sec) => (
+                  <TouchableOpacity
+                    key={sec}
+                    style={[styles.timeChip, songStartSec === sec && { backgroundColor: '#1D4ED8' }]}
+                    onPress={() => setSongStartSec(sec)}
+                  >
+                    <Text style={styles.timeChipText}>{sec}s</Text>
+                  </TouchableOpacity>
+                ))}
+                <TextInput
+                  style={styles.timeInput}
+                  value={songStartSec}
+                  onChangeText={setSongStartSec}
+                  keyboardType="number-pad"
+                  placeholder="0"
+                  placeholderTextColor="rgba(255,255,255,0.5)"
+                  maxLength={3}
+                />
+              </View>
+              <Text style={[styles.timeLabel, { marginTop: 6 }]}>Song duration (sec):</Text>
+              <View style={styles.timeChipsRow}>
+                {['15', '30', '45', '60'].map((sec) => (
+                  <TouchableOpacity
+                    key={sec}
+                    style={[styles.timeChip, songDurationSec === sec && { backgroundColor: colors.fab }]}
+                    onPress={() => setSongDurationSec(sec)}
+                  >
+                    <Text style={styles.timeChipText}>{sec}s</Text>
+                  </TouchableOpacity>
+                ))}
+                <TextInput
+                  style={styles.timeInput}
+                  value={songDurationSec}
+                  onChangeText={setSongDurationSec}
+                  keyboardType="number-pad"
+                  placeholder="30"
+                  placeholderTextColor="rgba(255,255,255,0.5)"
+                  maxLength={3}
+                />
+              </View>
             </View>
           ) : null}
+
           <View style={styles.mediaBottomBar}>
             <TextInput
               style={styles.mediaCaptionInput}
               value={photoCaption}
               onChangeText={setPhotoCaption}
-              placeholder="Add a caption..."
+              placeholder="Write text on photo..."
               placeholderTextColor="rgba(255,255,255,0.65)"
               maxLength={300}
             />
@@ -878,11 +1327,20 @@ export default function StatusScreen() {
           </View>
           {videoDraft ? (
             <Video
+              ref={previewVideoRef}
               source={{ uri: videoDraft.uri }}
               style={styles.previewMedia}
               resizeMode={ResizeMode.CONTAIN}
               shouldPlay
-              isLooping
+              positionMillis={(parseInt(videoStartSec, 10) || 0) * 1000}
+              onPlaybackStatusUpdate={(st) => {
+                if (!st.isLoaded) return;
+                const startMs = Math.max(0, (parseInt(videoStartSec, 10) || 0) * 1000);
+                const maxMs = startMs + Math.max(1, (parseInt(videoDurationSec, 10) || 30) * 1000);
+                if (st.positionMillis >= maxMs || st.didJustFinish) {
+                  previewVideoRef.current?.setPositionAsync(startMs).catch(() => {});
+                }
+              }}
             />
           ) : null}
           <View style={styles.timeControls}>
@@ -1031,96 +1489,98 @@ const styles = StyleSheet.create({
     borderWidth: 2,
   },
   name: { fontSize: 16, fontWeight: '700' },
-  sectionTitle: { fontSize: 12, fontWeight: '700', paddingHorizontal: 16, paddingTop: 14, paddingBottom: 6 },
-  empty: { alignItems: 'center', paddingTop: 80, paddingHorizontal: 32 },
+  sectionTitle: { fontSize: 12, fontWeight: '800', letterSpacing: 0.6, paddingHorizontal: 16, paddingVertical: 10 },
+  empty: { alignItems: 'center', paddingTop: 60, paddingHorizontal: 32 },
   fabSmall: {
     position: 'absolute',
-    right: 25,
+    right: 24,
     bottom: 92,
     width: 46,
     height: 46,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 3,
+    elevation: 4,
   },
   fab: {
     position: 'absolute',
     right: 20,
     bottom: 20,
-    width: 58,
-    height: 58,
+    width: 56,
+    height: 56,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     elevation: 5,
   },
-  composer: { flex: 1, justifyContent: 'space-between', padding: 24, paddingTop: 48 },
-  composerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  composerInput: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center' },
+  composer: { flex: 1, padding: 20, justifyContent: 'space-between' },
+  composerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 12, paddingHorizontal: 12 },
+  composerInput: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center', maxHeight: 320 },
   composerSend: {
     alignSelf: 'flex-end',
-    width: 54,
-    height: 54,
-    borderRadius: 27,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: 'rgba(0,0,0,0.35)',
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 16,
   },
-  viewer: { flex: 1, justifyContent: 'space-between', paddingTop: 44, paddingBottom: 28 },
-  viewerTop: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
-  viewerBody: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
-  viewerImg: { width: '100%', height: '100%' },
-  zoomBar: {
-    position: 'absolute',
-    bottom: 10,
+  viewer: { flex: 1, paddingTop: 14, paddingBottom: 16 },
+  progressRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    borderRadius: 20,
+    gap: 4,
     paddingHorizontal: 10,
-    paddingVertical: 5,
+    paddingBottom: 8,
   },
-  zoomBtn: {
-    minWidth: 32,
-    height: 30,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
+  progressTrack: {
+    flex: 1,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.3)',
+    overflow: 'hidden',
   },
-  viewerText: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center', lineHeight: 38 },
-  viewerFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    borderRadius: 20,
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#FFFFFF',
   },
+  viewerTop: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingBottom: 6 },
+  viewerBody: { flex: 1, alignItems: 'center', justifyContent: 'center', position: 'relative' },
+  viewerImg: { width: '100%', height: '100%' },
+  viewerText: { color: '#FFFFFF', fontSize: 28, fontWeight: '700', textAlign: 'center', lineHeight: 38, paddingHorizontal: 24 },
   myFooterBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 12,
+    paddingTop: 8,
+  },
+  viewerFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(0,0,0,0.45)',
     paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 24,
   },
   replyBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
+    paddingTop: 8,
   },
   replyInput: {
     flex: 1,
-    height: 44,
-    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    borderColor: 'rgba(255,255,255,0.35)',
+    borderWidth: 1,
+    borderRadius: 24,
     paddingHorizontal: 16,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingVertical: 10,
     color: '#FFFFFF',
-    fontSize: 14,
+    fontSize: 14.5,
   },
   iconCircle: {
     width: 42,
@@ -1130,17 +1590,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    justifyContent: 'flex-end',
-  },
-  viewersSheet: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    maxHeight: '55%',
-    paddingBottom: 20,
-  },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  viewersSheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, maxHeight: '60%', paddingBottom: 20 },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1157,15 +1608,52 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  myThumb: { width: 46, height: 46, borderRadius: 10 },
   mediaComposer: {
     flex: 1,
     backgroundColor: '#000000',
     justifyContent: 'space-between',
-    paddingVertical: 16,
+    paddingVertical: 12,
+  },
+  previewStage: {
+    flex: 1,
+    position: 'relative',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   previewMedia: {
-    flex: 1,
     width: '100%',
+    height: '100%',
+  },
+  filterStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  filterSwatch: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.5)',
+  },
+  filterLabel: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
   },
   songBtn: {
     flexDirection: 'row',
@@ -1176,16 +1664,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 16,
   },
-  selectedSongBar: {
-    flexDirection: 'row',
+  playMiniBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#25D366',
     alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 16,
-    marginBottom: 8,
-    backgroundColor: 'rgba(255,255,255,0.14)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
+    justifyContent: 'center',
   },
   mediaBottomBar: {
     flexDirection: 'row',
@@ -1211,52 +1696,70 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   timeControls: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     backgroundColor: 'rgba(255,255,255,0.08)',
   },
   timeLabel: {
     color: 'rgba(255,255,255,0.85)',
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '700',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   timeChipsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexWrap: 'wrap',
   },
   timeChip: {
     backgroundColor: 'rgba(255,255,255,0.18)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
   },
   timeChipText: {
     color: '#FFFFFF',
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
   },
   timeInput: {
     backgroundColor: 'rgba(255,255,255,0.16)',
     color: '#FFFFFF',
     borderRadius: 12,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    width: 58,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    width: 52,
     textAlign: 'center',
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: '700',
+  },
+  photoTextOverlay: {
+    position: 'absolute',
+    bottom: 94,
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+  },
+  photoTextOverlayLabel: {
+    color: '#FFFFFF',
+    fontSize: 19,
+    fontWeight: '800',
+    textAlign: 'center',
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 12,
+    overflow: 'hidden',
   },
   musicPill: {
     position: 'absolute',
-    bottom: 64,
+    bottom: 24,
     alignSelf: 'center',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.68)',
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 20,
@@ -1269,7 +1772,7 @@ const styles = StyleSheet.create({
   },
   captionOverlay: {
     position: 'absolute',
-    bottom: 66,
+    bottom: 32,
     left: 16,
     right: 16,
     backgroundColor: 'rgba(0,0,0,0.52)',
