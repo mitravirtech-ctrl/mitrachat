@@ -91,8 +91,9 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
                   title: `Incoming ${event.call.callType === 'video' ? 'Video' : 'Audio'} Call`,
                   body: `${event.call.caller?.displayName || 'Someone'} is calling you on MitraChat`,
                   sound: 'default',
+                  priority: Notifications.AndroidNotificationPriority.MAX,
                 },
-                trigger: null,
+                trigger: Platform.OS === 'android' ? { channelId: 'calls' } : null,
               }).catch(() => {});
             }
             router.push({
@@ -127,9 +128,10 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
                   title: event.message.senderName || 'New Message',
                   body: preview || 'Sent you a message',
                   sound: 'default',
+                  priority: Notifications.AndroidNotificationPriority.HIGH,
                   data: { conversationId: event.conversationId },
                 },
-                trigger: null,
+                trigger: Platform.OS === 'android' ? { channelId: 'messages' } : null,
               }).catch(() => {});
             }
           }

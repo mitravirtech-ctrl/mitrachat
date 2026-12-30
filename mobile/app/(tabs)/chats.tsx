@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
@@ -10,6 +11,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { Avatar } from '../../src/components/Avatar';
@@ -20,6 +22,7 @@ import { apiRequest } from '../../src/lib/api';
 import { ConversationSummary } from '../../src/types';
 
 type FilterTab = 'all' | 'unread' | 'groups';
+const CACHED_CHATS_KEY = 'mitrachat_cached_conversations';
 
 function formatTime(iso: string | null) {
   if (!iso) return '';
@@ -45,6 +48,7 @@ export default function ChatsScreen() {
     setChatPin,
   } = useAppLock();
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [lockedCount, setLockedCount] = useState(0);
   const [queryText, setQueryText] = useState('');
   const [filter, setFilter] = useState<FilterTab>('all');
@@ -71,6 +75,19 @@ export default function ChatsScreen() {
     loadChats(t);
   };
 
+  useEffect(() => {
+    AsyncStorage.getItem(CACHED_CHATS_KEY)
+      .then((raw) => {
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as ConversationSummary[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setConversations(parsed);
+          setInitialLoading(false);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const loadChats = useCallback(async (search = queryText) => {
     try {
       const params = ['locked=false'];
@@ -81,8 +98,13 @@ export default function ChatsScreen() {
       );
       setConversations(res.conversations);
       setLockedCount(res.lockedCount ?? 0);
+      if (!search.trim()) {
+        AsyncStorage.setItem(CACHED_CHATS_KEY, JSON.stringify(res.conversations)).catch(() => {});
+      }
     } catch {
       // handled gracefully
+    } finally {
+      setInitialLoading(false);
     }
   }, [queryText]);
 
@@ -329,15 +351,27 @@ export default function ChatsScreen() {
           ) : null
         }
         ListEmptyComponent={
-          <View style={styles.empty}>
-            <Ionicons name="chatbubbles-outline" size={54} color={colors.textMuted} />
-            <Text style={[styles.emptyTitle, { color: colors.text }]}>
-              {filter === 'all' ? 'Start chatting privately' : `No ${filter} chats`}
-            </Text>
-            <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
-              Tap the green button below to start a 1:1 chat or create a group.
-            </Text>
-          </View>
+          initialLoading ? (
+            <View style={styles.empty}>
+              <ActivityIndicator size="large" color={colors.primary} />
+              <Text style={[styles.emptyTitle, { color: colors.text, fontSize: 16 }]}>
+                Loading chats...
+              </Text>
+              <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
+                Waking up server if idle, please wait a moment.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.empty}>
+              <Ionicons name="chatbubbles-outline" size={54} color={colors.textMuted} />
+              <Text style={[styles.emptyTitle, { color: colors.text }]}>
+                {filter === 'all' ? 'Start chatting privately' : `No ${filter} chats`}
+              </Text>
+              <Text style={[styles.emptySub, { color: colors.textSecondary }]}>
+                Tap the green button below to start a 1:1 chat or create a group.
+              </Text>
+            </View>
+          )
         }
         renderItem={({ item }) => {
           const preview = item.lastMessage
@@ -486,8 +520,8 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, fontSize: 15 },
   wsDot: { width: 8, height: 8, borderRadius: 4 },
   chipsRow: { flexDirection: 'row', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
-  chip: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 18 },
-  chipText: { fontSize: 13, fontWeight: '600' },
+  chip: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 18 },
+  chipText: { fontSize: 13, fontWeight: '600', paddingRight: 2 },
   lockedRow: {
     flexDirection: 'row',
     alignItems: 'center',

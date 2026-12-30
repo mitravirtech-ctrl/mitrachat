@@ -11,6 +11,24 @@ import { emitToUsers } from '../ws/server';
 const router = Router();
 router.use(authenticate, requireActive);
 
+function canViewerSeeLastSeen(params: {
+  viewerId: string;
+  targetShowLastSeen: boolean | null;
+  targetVisibility: string | null;
+  targetExceptIds: string[] | null;
+  isInTargetContacts: boolean;
+}): boolean {
+  if (!params.targetShowLastSeen) return false;
+  const vis = params.targetVisibility || 'everyone';
+  if (vis === 'nobody') return false;
+  if (vis === 'contacts') return params.isInTargetContacts;
+  if (vis === 'except') {
+    const except = Array.isArray(params.targetExceptIds) ? params.targetExceptIds : [];
+    return !except.includes(params.viewerId);
+  }
+  return true;
+}
+
 // GET /api/conversations
 router.get(
   '/',
@@ -42,6 +60,9 @@ router.get(
       peer_last_seen_at: Date | null;
       peer_show_online: boolean | null;
       peer_show_last_seen: boolean | null;
+      peer_last_seen_visibility: string | null;
+      peer_last_seen_except_ids: string[] | null;
+      viewer_in_peer_contacts: boolean | null;
       member_count: string;
     }>(
       `SELECT c.id, c.type, c.title, c.description, c.avatar_object_key,
@@ -72,6 +93,9 @@ router.get(
               peer_pr.last_seen_at AS peer_last_seen_at,
               peer_p.show_online_status AS peer_show_online,
               peer_p.show_last_seen AS peer_show_last_seen,
+              COALESCE(peer_p.last_seen_visibility, 'everyone') AS peer_last_seen_visibility,
+              COALESCE(peer_p.last_seen_except_ids, '[]'::jsonb) AS peer_last_seen_except_ids,
+              EXISTS(SELECT 1 FROM contacts tc WHERE tc.owner_id = peer_u.id AND tc.contact_user_id = $1) AS viewer_in_peer_contacts,
               (SELECT COUNT(*) FROM conversation_members m2 WHERE m2.conversation_id = c.id AND m2.left_at IS NULL) AS member_count
        FROM conversation_members cm
        JOIN conversations c ON c.id = cm.conversation_id
@@ -131,7 +155,15 @@ router.get(
                   displayName: r.peer_display_name,
                   uniqueHandle: r.peer_handle,
                   isOnline: r.peer_show_online ? Boolean(r.peer_is_online) : false,
-                  lastSeenAt: r.peer_show_last_seen ? r.peer_last_seen_at : null,
+                  lastSeenAt: canViewerSeeLastSeen({
+                    viewerId: userId,
+                    targetShowLastSeen: r.peer_show_last_seen,
+                    targetVisibility: r.peer_last_seen_visibility,
+                    targetExceptIds: r.peer_last_seen_except_ids,
+                    isInTargetContacts: Boolean(r.viewer_in_peer_contacts),
+                  })
+                    ? r.peer_last_seen_at
+                    : null,
                 }
               : null,
         };
@@ -317,7 +349,10 @@ router.get(
               cm.role, cm.joined_at,
               COALESCE(pr.is_online, FALSE) AS is_online,
               pr.last_seen_at,
-              p.show_online_status, p.show_last_seen
+              p.show_online_status, p.show_last_seen,
+              COALESCE(p.last_seen_visibility, 'everyone') AS last_seen_visibility,
+              COALESCE(p.last_seen_except_ids, '[]'::jsonb) AS last_seen_except_ids,
+              EXISTS(SELECT 1 FROM contacts tc WHERE tc.owner_id = u.id AND tc.contact_user_id = $2) AS viewer_in_target_contacts
        FROM conversation_members cm
        JOIN users u ON u.id = cm.user_id
        JOIN user_profiles p ON p.user_id = u.id
@@ -348,9 +383,19 @@ router.get(
           m.avatar_object_key && isStorageConfigured
             ? await createPresignedDownloadUrl({ objectKey: m.avatar_object_key }).catch(() => null)
             : null,
-        // WhatsApp-style reciprocal privacy: if you hide yours, you can't see theirs either
+        // WhatsApp-style reciprocal + granular privacy
         isOnline: viewerShowOnline && m.show_online_status ? Boolean(m.is_online) : false,
-        lastSeenAt: viewerShowLastSeen && m.show_last_seen ? m.last_seen_at : null,
+        lastSeenAt:
+          viewerShowLastSeen &&
+          canViewerSeeLastSeen({
+            viewerId: req.user!.id,
+            targetShowLastSeen: m.show_last_seen,
+            targetVisibility: m.last_seen_visibility,
+            targetExceptIds: m.last_seen_except_ids,
+            isInTargetContacts: Boolean(m.viewer_in_target_contacts),
+          })
+            ? m.last_seen_at
+            : null,
       }))
     );
 

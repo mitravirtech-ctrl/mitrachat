@@ -1,6 +1,19 @@
 import '../src/lib/livekitSetup';
 import React, { useEffect, useState } from 'react';
+import { Platform, Text, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
+
+// Fix Android custom system font clipping (OnePlus/Oppo/Realme/Vivo) where last characters get cut off
+if (Platform.OS === 'android') {
+  const TextAny = Text as any;
+  const TextInputAny = TextInput as any;
+  TextAny.defaultProps = TextAny.defaultProps || {};
+  TextAny.defaultProps.allowFontScaling = false;
+  TextAny.defaultProps.style = [{ fontFamily: 'sans-serif' }, TextAny.defaultProps.style];
+  TextInputAny.defaultProps = TextInputAny.defaultProps || {};
+  TextInputAny.defaultProps.allowFontScaling = false;
+  TextInputAny.defaultProps.style = [{ fontFamily: 'sans-serif' }, TextInputAny.defaultProps.style];
+}
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import { Ionicons } from '@expo/vector-icons';

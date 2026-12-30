@@ -1666,7 +1666,7 @@ const styles = StyleSheet.create({
   replyBox: { borderLeftWidth: 3, paddingLeft: 8, marginBottom: 6 },
   msgImage: { width: 220, height: 180, borderRadius: 10, marginBottom: 6 },
   mediaBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginBottom: 4 },
-  msgText: { fontSize: 15, lineHeight: 20 },
+  msgText: { fontSize: 15, lineHeight: 20, flexShrink: 1, paddingRight: 3 },
   metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4 },
   reactionsRow: {
     flexDirection: 'row',

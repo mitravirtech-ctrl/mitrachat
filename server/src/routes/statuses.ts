@@ -89,11 +89,26 @@ router.get(
        WHERE s.expires_at > NOW()
          AND (
            s.user_id = $1
-           OR EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = s.user_id)
-           OR EXISTS (
-             SELECT 1 FROM conversation_members cm1
-             JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
-             WHERE cm1.user_id = $1 AND cm2.user_id = s.user_id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+           OR (
+             (
+               EXISTS (SELECT 1 FROM contacts c WHERE c.owner_id = $1 AND c.contact_user_id = s.user_id)
+               OR EXISTS (
+                 SELECT 1 FROM conversation_members cm1
+                 JOIN conversation_members cm2 ON cm2.conversation_id = cm1.conversation_id
+                 WHERE cm1.user_id = $1 AND cm2.user_id = s.user_id AND cm1.left_at IS NULL AND cm2.left_at IS NULL
+               )
+             )
+             AND (
+               COALESCE(p.status_visibility, 'contacts') = 'contacts'
+               OR (
+                 COALESCE(p.status_visibility, 'contacts') = 'except'
+                 AND NOT (COALESCE(p.status_except_ids, '[]'::jsonb) ? $1::text)
+               )
+               OR (
+                 COALESCE(p.status_visibility, 'contacts') = 'only'
+                 AND (COALESCE(p.status_only_ids, '[]'::jsonb) ? $1::text)
+               )
+             )
            )
          )
          AND NOT EXISTS (

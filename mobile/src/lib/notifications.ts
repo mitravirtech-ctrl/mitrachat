@@ -22,11 +22,13 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
         name: 'Messages',
         importance: Notifications.AndroidImportance.HIGH,
         sound: 'default',
+        vibrationPattern: [0, 250, 150, 250],
       });
       await Notifications.setNotificationChannelAsync('calls', {
         name: 'Calls',
         importance: Notifications.AndroidImportance.MAX,
         sound: 'default',
+        vibrationPattern: [0, 700, 1000],
       });
     }
 
@@ -38,8 +40,16 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
     }
     if (finalStatus !== 'granted') return null;
 
-    const tokenRes = await Notifications.getExpoPushTokenAsync();
-    const token = tokenRes.data;
+    let token: string | null = null;
+    if (Platform.OS === 'android') {
+      // Use native Firebase Cloud Messaging (FCM) token directly — works when app is killed!
+      const deviceRes = await Notifications.getDevicePushTokenAsync();
+      token = typeof deviceRes.data === 'string' ? deviceRes.data : null;
+    } else {
+      const expoRes = await Notifications.getExpoPushTokenAsync().catch(() => null);
+      token = expoRes?.data ?? null;
+    }
+
     if (token) {
       await apiRequest('POST', '/api/notifications/token', {
         expoPushToken: token,
@@ -48,7 +58,8 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
       });
     }
     return token;
-  } catch {
+  } catch (err) {
+    console.warn('[notifications] Registration failed:', err);
     return null;
   }
 }

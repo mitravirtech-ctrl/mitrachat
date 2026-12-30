@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { env, isLiveKitConfigured, isSmtpConfigured, isStorageConfigured } from './config/env';
-import { checkDbHealth } from './db/pool';
+import { checkDbHealth, query } from './db/pool';
 import { apiRateLimiter } from './middleware/rateLimit';
 import { errorHandler } from './middleware/error';
 import { attachWebSocketServer } from './ws/server';
@@ -62,10 +62,26 @@ app.use((_req, res) => {
 
 app.use(errorHandler);
 
+async function ensurePrivacyColumns() {
+  try {
+    await query(
+      `ALTER TABLE user_profiles
+         ADD COLUMN IF NOT EXISTS last_seen_visibility TEXT NOT NULL DEFAULT 'everyone',
+         ADD COLUMN IF NOT EXISTS last_seen_except_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+         ADD COLUMN IF NOT EXISTS status_visibility TEXT NOT NULL DEFAULT 'contacts',
+         ADD COLUMN IF NOT EXISTS status_except_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+         ADD COLUMN IF NOT EXISTS status_only_ids JSONB NOT NULL DEFAULT '[]'::jsonb`
+    );
+  } catch (err) {
+    console.warn('[mitrachat-server] Privacy column check warning:', err instanceof Error ? err.message : err);
+  }
+}
+
 const server = http.createServer(app);
 attachWebSocketServer(server);
 
 server.listen(env.PORT, '0.0.0.0', () => {
+  ensurePrivacyColumns();
   console.log(`[mitrachat-server] Listening on http://0.0.0.0:${env.PORT}`);
   console.log(
     `[mitrachat-server] Storage=${isStorageConfigured ? 'Neon Object Storage' : 'OFF'} | LiveKit=${isLiveKitConfigured ? 'ON' : 'NOT_SET'} | SMTP=${isSmtpConfigured ? 'ON' : 'DEV_CONSOLE'}`

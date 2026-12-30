@@ -154,6 +154,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    paddingRight: 10,
   },
   brandAvatar: {
     width: 34,
@@ -163,5 +164,6 @@ const styles = StyleSheet.create({
   brandText: {
     fontWeight: '800',
     fontSize: 22,
+    paddingRight: 8,
   },
 });

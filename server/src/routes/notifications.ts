@@ -12,7 +12,7 @@ router.post(
   '/token',
   asyncHandler(async (req, res) => {
     const schema = z.object({
-      expoPushToken: z.string().trim().min(10).max(300),
+      expoPushToken: z.string().trim().min(10).max(512),
       platform: z.enum(['android', 'ios', 'web']).default('android'),
       deviceName: z.string().trim().max(120).optional(),
     });

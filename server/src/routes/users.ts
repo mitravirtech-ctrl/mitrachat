@@ -10,6 +10,140 @@ import { asyncHandler, HttpError } from '../middleware/error';
 const router = Router();
 router.use(authenticate, requireActive);
 
+// GET /api/users/me/privacy (WhatsApp-style Status & Last Seen privacy settings)
+router.get(
+  '/me/privacy',
+  asyncHandler(async (req, res) => {
+    const result = await query<{
+      show_last_seen: boolean;
+      show_online_status: boolean;
+      show_read_receipts: boolean;
+      is_private_account: boolean;
+      last_seen_visibility: string | null;
+      last_seen_except_ids: string[] | null;
+      status_visibility: string | null;
+      status_except_ids: string[] | null;
+      status_only_ids: string[] | null;
+    }>(
+      `SELECT show_last_seen, show_online_status, show_read_receipts,
+              COALESCE(is_private_account, FALSE) AS is_private_account,
+              COALESCE(last_seen_visibility, CASE WHEN show_last_seen THEN 'everyone' ELSE 'nobody' END) AS last_seen_visibility,
+              COALESCE(last_seen_except_ids, '[]'::jsonb) AS last_seen_except_ids,
+              COALESCE(status_visibility, 'contacts') AS status_visibility,
+              COALESCE(status_except_ids, '[]'::jsonb) AS status_except_ids,
+              COALESCE(status_only_ids, '[]'::jsonb) AS status_only_ids
+       FROM user_profiles
+       WHERE user_id = $1`,
+      [req.user!.id]
+    );
+    const r = result.rows[0];
+    res.json({
+      showLastSeen: Boolean(r?.show_last_seen ?? true),
+      showOnlineStatus: Boolean(r?.show_online_status ?? true),
+      showReadReceipts: Boolean(r?.show_read_receipts ?? true),
+      isPrivateAccount: Boolean(r?.is_private_account ?? false),
+      lastSeenVisibility: r?.last_seen_visibility || 'everyone',
+      lastSeenExceptIds: Array.isArray(r?.last_seen_except_ids) ? r.last_seen_except_ids : [],
+      statusVisibility: r?.status_visibility || 'contacts',
+      statusExceptIds: Array.isArray(r?.status_except_ids) ? r.status_except_ids : [],
+      statusOnlyIds: Array.isArray(r?.status_only_ids) ? r.status_only_ids : [],
+    });
+  })
+);
+
+// PATCH /api/users/me/privacy
+router.patch(
+  '/me/privacy',
+  asyncHandler(async (req, res) => {
+    const schema = z.object({
+      lastSeenVisibility: z.enum(['everyone', 'contacts', 'except', 'nobody']).optional(),
+      lastSeenExceptIds: z.array(z.string().uuid()).max(200).optional(),
+      statusVisibility: z.enum(['contacts', 'except', 'only']).optional(),
+      statusExceptIds: z.array(z.string().uuid()).max(200).optional(),
+      statusOnlyIds: z.array(z.string().uuid()).max(200).optional(),
+      showOnlineStatus: z.boolean().optional(),
+      showReadReceipts: z.boolean().optional(),
+      isPrivateAccount: z.boolean().optional(),
+    });
+    const data = schema.parse(req.body);
+    const fields: string[] = [];
+    const values: unknown[] = [];
+
+    if (data.lastSeenVisibility !== undefined) {
+      values.push(data.lastSeenVisibility);
+      fields.push(`last_seen_visibility = $${values.length}`);
+      values.push(data.lastSeenVisibility !== 'nobody');
+      fields.push(`show_last_seen = $${values.length}`);
+    }
+    if (data.lastSeenExceptIds !== undefined) {
+      values.push(JSON.stringify(data.lastSeenExceptIds));
+      fields.push(`last_seen_except_ids = $${values.length}::jsonb`);
+    }
+    if (data.statusVisibility !== undefined) {
+      values.push(data.statusVisibility);
+      fields.push(`status_visibility = $${values.length}`);
+    }
+    if (data.statusExceptIds !== undefined) {
+      values.push(JSON.stringify(data.statusExceptIds));
+      fields.push(`status_except_ids = $${values.length}::jsonb`);
+    }
+    if (data.statusOnlyIds !== undefined) {
+      values.push(JSON.stringify(data.statusOnlyIds));
+      fields.push(`status_only_ids = $${values.length}::jsonb`);
+    }
+    if (data.showOnlineStatus !== undefined) {
+      values.push(data.showOnlineStatus);
+      fields.push(`show_online_status = $${values.length}`);
+    }
+    if (data.showReadReceipts !== undefined) {
+      values.push(data.showReadReceipts);
+      fields.push(`show_read_receipts = $${values.length}`);
+    }
+    if (data.isPrivateAccount !== undefined) {
+      values.push(data.isPrivateAccount);
+      fields.push(`is_private_account = $${values.length}`);
+    }
+
+    if (fields.length === 0) {
+      throw new HttpError(400, 'No privacy settings provided.', 'EMPTY_UPDATE');
+    }
+
+    values.push(req.user!.id);
+    const result = await query<{
+      show_last_seen: boolean;
+      show_online_status: boolean;
+      show_read_receipts: boolean;
+      is_private_account: boolean;
+      last_seen_visibility: string;
+      last_seen_except_ids: string[];
+      status_visibility: string;
+      status_except_ids: string[];
+      status_only_ids: string[];
+    }>(
+      `UPDATE user_profiles
+       SET ${fields.join(', ')}, updated_at = NOW()
+       WHERE user_id = $${values.length}
+       RETURNING show_last_seen, show_online_status, show_read_receipts,
+                 COALESCE(is_private_account, FALSE) AS is_private_account,
+                 last_seen_visibility, last_seen_except_ids,
+                 status_visibility, status_except_ids, status_only_ids`,
+      values
+    );
+    const r = result.rows[0];
+    res.json({
+      showLastSeen: Boolean(r.show_last_seen),
+      showOnlineStatus: Boolean(r.show_online_status),
+      showReadReceipts: Boolean(r.show_read_receipts),
+      isPrivateAccount: Boolean(r.is_private_account),
+      lastSeenVisibility: r.last_seen_visibility,
+      lastSeenExceptIds: Array.isArray(r.last_seen_except_ids) ? r.last_seen_except_ids : [],
+      statusVisibility: r.status_visibility,
+      statusExceptIds: Array.isArray(r.status_except_ids) ? r.status_except_ids : [],
+      statusOnlyIds: Array.isArray(r.status_only_ids) ? r.status_only_ids : [],
+    });
+  })
+);
+
 // PATCH /api/users/me/profile
 router.patch(
   '/me/profile',
