@@ -320,6 +320,108 @@ router.post(
   })
 );
 
+// POST /api/conversations/saved (Telegram-style Saved Messages personal cloud chat)
+router.post(
+  '/saved',
+  asyncHandler(async (req, res) => {
+    const userId = req.user!.id;
+    const pairKey = `saved:${userId}`;
+    const existing = await query<{ id: string }>(
+      `SELECT id FROM conversations WHERE direct_pair_key = $1`,
+      [pairKey]
+    );
+    if (existing.rows.length > 0) {
+      res.json({ conversationId: existing.rows[0].id, title: 'Saved Messages' });
+      return;
+    }
+    const convId = await withTransaction(async (client) => {
+      const c = await client.query<{ id: string }>(
+        `INSERT INTO conversations (type, direct_pair_key, title, description, created_by_user_id)
+         VALUES ('group', $1, 'Saved Messages', 'Your personal private cloud for notes, photos & links', $2)
+         RETURNING id`,
+        [pairKey, userId]
+      );
+      await client.query(
+        `INSERT INTO conversation_members (conversation_id, user_id, role)
+         VALUES ($1, $2, 'owner')`,
+        [c.rows[0].id, userId]
+      );
+      return c.rows[0].id;
+    });
+    res.status(201).json({ conversationId: convId, title: 'Saved Messages' });
+  })
+);
+
+// POST /api/conversations/:id/pin (WhatsApp-style pin/unpin message)
+router.post(
+  '/:id/pin',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.id;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+    const schema = z.object({ messageId: z.string().uuid().nullable() });
+    const { messageId } = schema.parse(req.body);
+
+    let pinnedMessage: { id: string; body: string; messageType: string } | null = null;
+    if (messageId) {
+      const msgRes = await query<{ id: string; body: string; message_type: string }>(
+        `SELECT id, body, message_type FROM messages WHERE id = $1 AND conversation_id = $2 AND deleted_at IS NULL`,
+        [messageId, convId]
+      );
+      if (msgRes.rows.length === 0) {
+        throw new HttpError(404, 'Message not found in this conversation.', 'NOT_FOUND');
+      }
+      pinnedMessage = {
+        id: msgRes.rows[0].id,
+        body: msgRes.rows[0].body,
+        messageType: msgRes.rows[0].message_type,
+      };
+    }
+
+    await query(
+      `UPDATE conversations SET pinned_message_id = $1, updated_at = NOW() WHERE id = $2`,
+      [messageId, convId]
+    );
+
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      { type: 'conversation:pinned', conversationId: convId, pinnedMessage }
+    );
+    res.json({ pinnedMessage });
+  })
+);
+
+// PATCH /api/conversations/:id/disappearing (WhatsApp-style disappearing messages timer)
+router.patch(
+  '/:id/disappearing',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.id;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+    const schema = z.object({ seconds: z.number().int().min(60).max(2592000).nullable() });
+    const { seconds } = schema.parse(req.body);
+    await query(
+      `UPDATE conversations SET disappearing_seconds = $1, updated_at = NOW() WHERE id = $2`,
+      [seconds, convId]
+    );
+    const membersRes = await query<{ user_id: string }>(
+      `SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND left_at IS NULL`,
+      [convId]
+    );
+    emitToUsers(
+      membersRes.rows.map((r) => r.user_id),
+      { type: 'conversation:disappearing', conversationId: convId, disappearingSeconds: seconds }
+    );
+    res.json({ disappearingSeconds: seconds });
+  })
+);
+
 // GET /api/conversations/:id
 router.get(
   '/:id',
@@ -332,9 +434,12 @@ router.get(
 
     const convRes = await query(
       `SELECT c.id, c.type, c.title, c.description, c.avatar_object_key, c.created_at, c.last_message_at,
+              c.pinned_message_id, c.disappearing_seconds,
+              pm.body AS pinned_message_body, pm.message_type AS pinned_message_type,
               gs.only_admins_can_send, gs.only_admins_can_edit_info, gs.only_admins_can_add_members,
               COALESCE(cm.is_locked, FALSE) AS is_locked
        FROM conversations c
+       LEFT JOIN messages pm ON pm.id = c.pinned_message_id AND pm.deleted_at IS NULL
        LEFT JOIN group_settings gs ON gs.conversation_id = c.id
        LEFT JOIN conversation_members cm ON cm.conversation_id = c.id AND cm.user_id = $2
        WHERE c.id = $1`,

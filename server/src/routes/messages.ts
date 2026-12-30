@@ -16,7 +16,7 @@ async function enrichMessages(rows: Record<string, unknown>[], viewerId: string)
   if (rows.length === 0) return [];
   const messageIds = rows.map((r) => String(r.id));
 
-  const [attachmentsRes, reactionsRes, receiptsRes] = await Promise.all([
+  const [attachmentsRes, reactionsRes, receiptsRes, starredRes] = await Promise.all([
     query<{
       id: string;
       message_id: string;
@@ -40,7 +40,12 @@ async function enrichMessages(rows: Record<string, unknown>[], viewerId: string)
       `SELECT message_id, user_id, status FROM message_receipts WHERE message_id = ANY($1::uuid[])`,
       [messageIds]
     ),
+    query<{ message_id: string }>(
+      `SELECT message_id FROM starred_messages WHERE user_id = $1 AND message_id = ANY($2::uuid[])`,
+      [viewerId, messageIds]
+    ),
   ]);
+  const starredSet = new Set(starredRes.rows.map((s) => s.message_id));
 
   const attMap = new Map<string, Record<string, unknown>[]>();
   for (const a of attachmentsRes.rows) {
@@ -112,6 +117,10 @@ async function enrichMessages(rows: Record<string, unknown>[], viewerId: string)
       attachments: deleted ? [] : attMap.get(id) ?? [],
       reactions: reactMap.get(id) ?? [],
       status: r.sender_id === viewerId ? statusMap.get(id) ?? 'sent' : 'read',
+      silent: Boolean(r.silent),
+      expiresAt: r.expires_at ?? null,
+      scheduledFor: r.scheduled_for ?? null,
+      starred: starredSet.has(id),
     };
   });
 }
@@ -148,6 +157,8 @@ router.get(
        LEFT JOIN user_profiles rp ON rp.user_id = rm.sender_id
        WHERE m.conversation_id = $1
          AND (viewer_cm.cleared_at IS NULL OR m.created_at > viewer_cm.cleared_at)
+         AND (m.expires_at IS NULL OR m.expires_at > NOW())
+         AND (m.scheduled_for IS NULL OR m.scheduled_for <= NOW() OR m.sender_id = $3)
          AND NOT EXISTS (
            SELECT 1 FROM deleted_messages dm
            WHERE dm.message_id = m.id AND dm.user_id = $3
@@ -301,8 +312,14 @@ router.post(
     const allMemberIds = membersRes.rows.map((r) => r.user_id);
     const otherMemberIds = allMemberIds.filter((id) => id !== req.user!.id);
 
-    const convTypeRes = await query<{ type: string }>('SELECT type FROM conversations WHERE id = $1', [convId]);
+    const convTypeRes = await query<{ type: string; disappearing_seconds: number | null }>(
+      'SELECT type, disappearing_seconds FROM conversations WHERE id = $1',
+      [convId]
+    );
     const isDirect = convTypeRes.rows[0]?.type === 'direct';
+    const disappearingSeconds = convTypeRes.rows[0]?.disappearing_seconds ?? null;
+    const isScheduledFuture =
+      data.scheduledFor ? new Date(data.scheduledFor).getTime() > Date.now() + 5000 : false;
     const recipientId = isDirect && otherMemberIds.length === 1 ? otherMemberIds[0] : null;
 
     if (isDirect && recipientId) {
@@ -325,9 +342,13 @@ router.post(
         if (dup.rows.length > 0) return dup.rows[0].id;
       }
 
+      const expiresAt =
+        disappearingSeconds && disappearingSeconds > 0
+          ? new Date(Date.now() + disappearingSeconds * 1000).toISOString()
+          : null;
       const msgRes = await client.query<{ id: string }>(
-        `INSERT INTO messages (conversation_id, sender_id, recipient_id, client_message_id, message_type, body, reply_to_message_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO messages (conversation_id, sender_id, recipient_id, client_message_id, message_type, body, reply_to_message_id, silent, expires_at, scheduled_for)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10::timestamptz)
          RETURNING id`,
         [
           convId,
@@ -337,6 +358,9 @@ router.post(
           data.messageType,
           data.body,
           data.replyToMessageId ?? null,
+          Boolean(data.silent),
+          expiresAt,
+          data.scheduledFor ?? null,
         ]
       );
       const messageId = msgRes.rows[0].id;
@@ -400,20 +424,22 @@ router.post(
     );
     const [message] = await enrichMessages(msgRow.rows, req.user!.id);
 
-    // Emit live event via WebSocket to all conversation members
-    emitToUsers(allMemberIds, {
+    // Emit live event via WebSocket (if scheduled for future, emit ONLY to sender)
+    emitToUsers(isScheduledFuture ? [req.user!.id] : allMemberIds, {
       type: 'message:new',
       conversationId: convId,
       message,
     });
 
-    // Send discreet push notification to other members (hide sender name & message text for privacy)
-    sendPushToUsers({
-      userIds: otherMemberIds,
-      title: 'MitraChat',
-      body: 'You have a new message',
-      data: { type: 'message', conversationId: convId, messageId: insertedId },
-    }).catch(() => {});
+    // Send discreet push notification (skip if Silent Send or Scheduled for future)
+    if (!data.silent && !isScheduledFuture) {
+      sendPushToUsers({
+        userIds: otherMemberIds,
+        title: 'MitraChat',
+        body: 'You have a new message',
+        data: { type: 'message', conversationId: convId, messageId: insertedId },
+      }).catch(() => {});
+    }
 
     res.status(201).json({ message });
   })
@@ -762,6 +788,87 @@ router.post(
     });
 
     res.status(201).json({ messageId: newId, targetConversationId });
+  })
+);
+
+// POST /api/messages/:id/star (WhatsApp-style star/bookmark message)
+router.post(
+  '/:id/star',
+  asyncHandler(async (req, res) => {
+    const userId = req.user!.id;
+    const messageId = req.params.id;
+    const msgRes = await query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM messages WHERE id = $1`,
+      [messageId]
+    );
+    if (msgRes.rows.length === 0) {
+      throw new HttpError(404, 'Message not found.', 'NOT_FOUND');
+    }
+    if (!(await isConversationMember(msgRes.rows[0].conversation_id, userId))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+    const exists = await query(
+      `SELECT 1 FROM starred_messages WHERE user_id = $1 AND message_id = $2`,
+      [userId, messageId]
+    );
+    let starred = true;
+    if (exists.rows.length > 0) {
+      await query(`DELETE FROM starred_messages WHERE user_id = $1 AND message_id = $2`, [userId, messageId]);
+      starred = false;
+    } else {
+      await query(`INSERT INTO starred_messages (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [
+        userId,
+        messageId,
+      ]);
+    }
+    res.json({ messageId, starred });
+  })
+);
+
+// GET /api/messages/starred (list all starred/saved messages for current user)
+router.get(
+  '/starred',
+  asyncHandler(async (req, res) => {
+    const result = await query(
+      `SELECT m.id, m.conversation_id, m.body, m.message_type, m.created_at,
+              sp.display_name AS sender_name,
+              c.type AS conversation_type, c.title AS conversation_title
+       FROM starred_messages sm
+       JOIN messages m ON m.id = sm.message_id
+       JOIN conversations c ON c.id = m.conversation_id
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       WHERE sm.user_id = $1 AND m.deleted_at IS NULL
+       ORDER BY sm.created_at DESC
+       LIMIT 60`,
+      [req.user!.id]
+    );
+    res.json({ results: result.rows });
+  })
+);
+
+// GET /api/messages/conversation/:conversationId/search?q= (in-chat search)
+router.get(
+  '/conversation/:conversationId/search',
+  asyncHandler(async (req, res) => {
+    const convId = req.params.conversationId;
+    if (!(await isConversationMember(convId, req.user!.id))) {
+      throw new HttpError(403, 'Not authorized.', 'FORBIDDEN');
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 1) {
+      res.json({ results: [] });
+      return;
+    }
+    const result = await query(
+      `SELECT m.id, m.body, m.message_type, m.created_at, sp.display_name AS sender_name
+       FROM messages m
+       LEFT JOIN user_profiles sp ON sp.user_id = m.sender_id
+       WHERE m.conversation_id = $1 AND m.deleted_at IS NULL AND m.body ILIKE $2
+       ORDER BY m.created_at DESC
+       LIMIT 40`,
+      [convId, `%${q}%`]
+    );
+    res.json({ results: result.rows });
   })
 );
 

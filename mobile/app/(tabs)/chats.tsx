@@ -56,6 +56,29 @@ export default function ChatsScreen() {
   const [hideTarget, setHideTarget] = useState<ConversationSummary | null>(null);
   const [hideCode, setHideCode] = useState('');
   const [hideError, setHideError] = useState('');
+  const [starredOpen, setStarredOpen] = useState(false);
+  const [starredItems, setStarredItems] = useState<
+    Array<{ id: string; conversation_id: string; body: string; sender_name: string; created_at: string; conversation_title?: string | null }>
+  >([]);
+
+  const openSavedMessages = async () => {
+    try {
+      const res = await apiRequest<{ conversationId: string; title: string }>('POST', '/api/conversations/saved', {});
+      router.push({ pathname: '/chat/[id]', params: { id: res.conversationId, title: 'Saved Messages', type: 'group' } });
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to open Saved Messages.');
+    }
+  };
+
+  const openStarredMessages = async () => {
+    setStarredOpen(true);
+    try {
+      const res = await apiRequest<{ results: typeof starredItems }>('GET', '/api/messages/starred');
+      setStarredItems(res.results);
+    } catch {
+      setStarredItems([]);
+    }
+  };
 
   const handleSearchChange = async (t: string) => {
     setQueryText(t);
@@ -326,6 +349,20 @@ export default function ChatsScreen() {
             </TouchableOpacity>
           );
         })}
+        <TouchableOpacity
+          onPress={openSavedMessages}
+          style={[styles.chip, { backgroundColor: colors.surfaceAlt, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
+        >
+          <Ionicons name="bookmark" size={13} color={colors.primary} />
+          <Text style={[styles.chipText, { color: colors.textSecondary }]}>Saved</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          onPress={openStarredMessages}
+          style={[styles.chip, { backgroundColor: colors.surfaceAlt, flexDirection: 'row', alignItems: 'center', gap: 4 }]}
+        >
+          <Ionicons name="star" size={13} color="#F59E0B" />
+          <Text style={[styles.chipText, { color: colors.textSecondary }]}>Starred</Text>
+        </TouchableOpacity>
       </View>
 
       <FlatList
@@ -501,6 +538,60 @@ export default function ChatsScreen() {
             </TouchableOpacity>
           </View>
         </View>
+      </Modal>
+
+      {/* Starred Messages Modal */}
+      <Modal
+        visible={starredOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setStarredOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setStarredOpen(false)}
+        >
+          <TouchableOpacity
+            activeOpacity={1}
+            style={[styles.hideCard, { backgroundColor: colors.surface, borderColor: colors.border, maxHeight: '72%' }]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons name="star" size={20} color="#F59E0B" />
+              <Text style={{ color: colors.text, fontSize: 17, fontWeight: '800', flex: 1 }}>
+                Starred Messages
+              </Text>
+              <TouchableOpacity onPress={() => setStarredOpen(false)}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <FlatList
+              data={starredItems}
+              keyExtractor={(s) => s.id}
+              ListEmptyComponent={
+                <Text style={{ color: colors.textMuted, textAlign: 'center', paddingVertical: 22, fontSize: 13.5 }}>
+                  No starred messages yet. Long-press any message in chat to Star it!
+                </Text>
+              }
+              renderItem={({ item: s }) => (
+                <TouchableOpacity
+                  style={{ paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border }}
+                  onPress={() => {
+                    setStarredOpen(false);
+                    router.push({ pathname: '/chat/[id]', params: { id: s.conversation_id, title: s.conversation_title || 'Chat' } });
+                  }}
+                >
+                  <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+                    {s.sender_name || 'Message'}
+                  </Text>
+                  <Text style={{ color: colors.text, fontSize: 14, marginTop: 2 }} numberOfLines={2}>
+                    {s.body}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            />
+          </TouchableOpacity>
+        </TouchableOpacity>
       </Modal>
     </View>
   );

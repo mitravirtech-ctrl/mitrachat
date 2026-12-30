@@ -98,6 +98,26 @@ async function ensurePrivacyColumns() {
           CHECK (status_type IN ('text', 'image', 'video'));
       END $$;
     `);
+    await query(
+      `ALTER TABLE conversations
+         ADD COLUMN IF NOT EXISTS pinned_message_id UUID REFERENCES messages(id) ON DELETE SET NULL,
+         ADD COLUMN IF NOT EXISTS disappearing_seconds INTEGER`
+    );
+    await query(
+      `ALTER TABLE messages
+         ADD COLUMN IF NOT EXISTS silent BOOLEAN NOT NULL DEFAULT FALSE,
+         ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ,
+         ADD COLUMN IF NOT EXISTS scheduled_for TIMESTAMPTZ`
+    );
+    await query(`
+      CREATE TABLE IF NOT EXISTS starred_messages (
+        user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id UUID NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, message_id)
+      )
+    `);
+    await query(`CREATE INDEX IF NOT EXISTS idx_starred_messages_user ON starred_messages (user_id, created_at DESC)`);
   } catch (err) {
     console.warn('[mitrachat-server] Schema check warning:', err instanceof Error ? err.message : err);
   }

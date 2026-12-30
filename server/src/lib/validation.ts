@@ -67,6 +67,8 @@ export const sendMessageSchema = z.object({
   messageType: z.enum(['text', 'image', 'video', 'document', 'audio', 'voice']).default('text'),
   body: z.string().max(10000).default(''),
   replyToMessageId: z.string().uuid().optional().nullable(),
+  silent: z.boolean().optional(),
+  scheduledFor: z.string().datetime().optional().nullable(),
   attachment: z
     .object({
       objectKey: z.string().trim().min(1).max(500),

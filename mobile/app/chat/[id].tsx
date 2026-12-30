@@ -42,7 +42,16 @@ import { AttachmentAction, AttachmentSheet } from '../../src/components/Attachme
 import { Avatar } from '../../src/components/Avatar';
 import { ChatMessage, ContactItem } from '../../src/types';
 
-const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const QUICK_EMOJIS = ['❤️', '👍', '😂', '😮', '😢', '🙏', '🔥', '👏', '🥰', '🎉', '💯', '🤩'];
+
+const CHAT_THEMES: Array<{ key: string; label: string; outBg: string; outText: string }> = [
+  { key: 'default', label: 'Default', outBg: '', outText: '' },
+  { key: 'ocean', label: 'Ocean', outBg: '#0284C7', outText: '#FFFFFF' },
+  { key: 'violet', label: 'Violet', outBg: '#7C3AED', outText: '#FFFFFF' },
+  { key: 'sunset', label: 'Sunset', outBg: '#EA580C', outText: '#FFFFFF' },
+  { key: 'rose', label: 'Rose', outBg: '#E11D48', outText: '#FFFFFF' },
+  { key: 'midnight', label: 'Midnight', outBg: '#1E293B', outText: '#FFFFFF' },
+];
 
 export default function ChatRoomScreen() {
   const { id: conversationId, title, type } = useLocalSearchParams<{
@@ -103,7 +112,25 @@ export default function ChatRoomScreen() {
   const [manualContactName, setManualContactName] = useState('');
   const [manualContactInfo, setManualContactInfo] = useState('');
   const [viewerImageUrl, setViewerImageUrl] = useState<string | null>(null);
+  const [pinnedMessage, setPinnedMessage] = useState<{ id: string; body: string; messageType: string } | null>(null);
+  const [disappearingSeconds, setDisappearingSeconds] = useState<number | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<string[]>([]);
+  const [chatThemeKey, setChatThemeKey] = useState('default');
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [sendOptionsOpen, setSendOptionsOpen] = useState(false);
+  const lastTapRef = useRef<{ id: string; time: number }>({ id: '', time: 0 });
   const selectionMode = selectedIds.length > 0;
+  const activeChatTheme = CHAT_THEMES.find((t) => t.key === chatThemeKey) ?? CHAT_THEMES[0];
+
+  useEffect(() => {
+    AsyncStorage.getItem(`mitrachat_chat_theme_${conversationId}`)
+      .then((val) => {
+        if (val) setChatThemeKey(val);
+      })
+      .catch(() => {});
+  }, [conversationId]);
   const selectedMessages = messages.filter((m) => selectedIds.includes(m.id));
   const allSelectedAreMine =
     selectedMessages.length > 0 && selectedMessages.every((m) => m.senderId === user?.id);
@@ -150,8 +177,24 @@ export default function ChatRoomScreen() {
   const loadConversationMeta = useCallback(async () => {
     try {
       const res = await apiRequest<{
+        conversation?: {
+          pinned_message_id?: string | null;
+          pinned_message_body?: string | null;
+          pinned_message_type?: string | null;
+          disappearing_seconds?: number | null;
+        };
         members: Array<{ id: string; displayName: string; isOnline?: boolean; lastSeenAt?: string | null }>;
       }>('GET', `/api/conversations/${conversationId}`);
+      if (res.conversation?.pinned_message_id) {
+        setPinnedMessage({
+          id: res.conversation.pinned_message_id,
+          body: res.conversation.pinned_message_body || 'Pinned message',
+          messageType: res.conversation.pinned_message_type || 'text',
+        });
+      } else {
+        setPinnedMessage(null);
+      }
+      setDisappearingSeconds(res.conversation?.disappearing_seconds ?? null);
       const other = res.members.find((m) => m.id !== user?.id);
       if (other && type !== 'group') {
         setPeerId(other.id);
@@ -277,6 +320,12 @@ export default function ChatRoomScreen() {
               </TouchableOpacity>
             </>
           ) : null}
+          <TouchableOpacity onPress={() => setSearchOpen((o) => !o)} hitSlop={6}>
+            <Ionicons name="search-outline" size={21} color={searchOpen ? colors.primary : colors.text} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setThemeModalOpen(true)} hitSlop={6}>
+            <Ionicons name="color-palette-outline" size={21} color={colors.text} />
+          </TouchableOpacity>
           <TouchableOpacity onPress={() => router.push({ pathname: '/chat/info/[id]', params: { id: conversationId } })}>
             <Ionicons name="information-circle-outline" size={23} color={colors.text} />
           </TouchableOpacity>
@@ -391,6 +440,10 @@ export default function ChatRoomScreen() {
             })
           );
         }
+      } else if (ev.type === 'conversation:pinned') {
+        setPinnedMessage(ev.pinnedMessage ?? null);
+      } else if (ev.type === 'conversation:disappearing') {
+        setDisappearingSeconds(ev.disappearingSeconds ?? null);
       } else if (ev.type === 'typing' && ev.userId !== user?.id) {
         setPeerTyping(Boolean(ev.isTyping));
       }
@@ -405,9 +458,11 @@ export default function ChatRoomScreen() {
     typingTimerRef.current = setTimeout(() => sendTyping(conversationId, false), 2000);
   };
 
-  const handleSend = async () => {
+  const handleSend = async (options?: { silent?: boolean; scheduledFor?: string | null }) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const isSilent = Boolean(options?.silent);
+    const scheduledFor = options?.scheduledFor ?? null;
 
     // Clear input immediately (0ms feel like WhatsApp & Telegram!)
     setText('');
@@ -457,6 +512,8 @@ export default function ChatRoomScreen() {
       attachments: [],
       reactions: [],
       status: 'sent',
+      silent: isSilent,
+      scheduledFor,
     };
 
     // Show message bubble IMMEDIATELY without waiting for network/database!
@@ -472,6 +529,8 @@ export default function ChatRoomScreen() {
           messageType: 'text',
           body: trimmed,
           replyToMessageId: activeReply?.id ?? null,
+          silent: isSilent,
+          scheduledFor,
         }
       );
       setMessages((prev) => {
@@ -862,6 +921,81 @@ export default function ChatRoomScreen() {
     }
   };
 
+  const handleToggleStar = async (msg: ChatMessage) => {
+    setSelectedMsg(null);
+    try {
+      const res = await apiRequest<{ starred: boolean }>('POST', `/api/messages/${msg.id}/star`, {});
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, starred: res.starred } : m)));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePinMessage = async (messageId: string | null) => {
+    setSelectedMsg(null);
+    try {
+      const res = await apiRequest<{ pinnedMessage: { id: string; body: string; messageType: string } | null }>(
+        'POST',
+        `/api/conversations/${conversationId}/pin`,
+        { messageId }
+      );
+      setPinnedMessage(res.pinnedMessage);
+    } catch {
+      Alert.alert('Error', 'Unable to pin message.');
+    }
+  };
+
+  const handleSetDisappearing = async (seconds: number | null) => {
+    setThemeModalOpen(false);
+    try {
+      await apiRequest('PATCH', `/api/conversations/${conversationId}/disappearing`, { seconds });
+      setDisappearingSeconds(seconds);
+      Alert.alert(
+        'Disappearing Messages',
+        seconds === 86400
+          ? 'New messages will disappear after 24 hours.'
+          : seconds === 604800
+          ? 'New messages will disappear after 7 days.'
+          : 'Disappearing messages turned OFF.'
+      );
+    } catch {
+      Alert.alert('Error', 'Unable to update timer.');
+    }
+  };
+
+  const selectChatTheme = (key: string) => {
+    setChatThemeKey(key);
+    AsyncStorage.setItem(`mitrachat_chat_theme_${conversationId}`, key).catch(() => {});
+  };
+
+  const handleInChatSearch = (q: string) => {
+    setSearchQuery(q);
+    const cleaned = q.trim().toLowerCase();
+    if (!cleaned) {
+      setSearchMatches([]);
+      return;
+    }
+    const ids = messages
+      .filter((m) => !m.deleted && m.body.toLowerCase().includes(cleaned))
+      .map((m) => m.id);
+    setSearchMatches(ids);
+  };
+
+  const handleBubbleTap = (item: ChatMessage) => {
+    if (selectionMode) {
+      toggleSelectMessage(item.id);
+      return;
+    }
+    if (item.deleted) return;
+    const now = Date.now();
+    if (lastTapRef.current.id === item.id && now - lastTapRef.current.time < 300) {
+      lastTapRef.current = { id: '', time: 0 };
+      handleReact(item.id, '❤️');
+    } else {
+      lastTapRef.current = { id: item.id, time: now };
+    }
+  };
+
   const handleDeleteForEveryone = async (messageId: string) => {
     setSelectedMsg(null);
     try {
@@ -994,6 +1128,52 @@ export default function ChatRoomScreen() {
           resizeMode="cover"
         />
       ) : null}
+      {searchOpen ? (
+        <View style={[styles.searchBarRow, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+          <Ionicons name="search" size={18} color={colors.textMuted} />
+          <TextInput
+            style={{ flex: 1, color: colors.text, fontSize: 14.5, paddingVertical: 6 }}
+            value={searchQuery}
+            onChangeText={handleInChatSearch}
+            placeholder="Search messages in this chat..."
+            placeholderTextColor={colors.textMuted}
+            autoFocus
+          />
+          {searchQuery.length > 0 ? (
+            <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>
+              {searchMatches.length} found
+            </Text>
+          ) : null}
+          <TouchableOpacity
+            onPress={() => {
+              setSearchOpen(false);
+              setSearchQuery('');
+              setSearchMatches([]);
+            }}
+          >
+            <Ionicons name="close" size={20} color={colors.textMuted} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {pinnedMessage ? (
+        <View style={[styles.pinnedBanner, { backgroundColor: colors.surface, borderBottomColor: colors.border }]}>
+          <Ionicons name="pin" size={16} color={colors.primary} />
+          <Text style={{ flex: 1, color: colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
+            {pinnedMessage.body || `[${pinnedMessage.messageType}]`}
+          </Text>
+          <TouchableOpacity onPress={() => handlePinMessage(null)} hitSlop={8}>
+            <Ionicons name="close" size={18} color={colors.textMuted} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {disappearingSeconds ? (
+        <View style={[styles.typingBanner, { backgroundColor: colors.surfaceAlt, flexDirection: 'row', alignItems: 'center', gap: 6 }]}>
+          <Ionicons name="timer-outline" size={14} color={colors.primary} />
+          <Text style={{ color: colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+            Disappearing messages: {disappearingSeconds === 86400 ? '24 hours' : disappearingSeconds === 604800 ? '7 days' : `${Math.round(disappearingSeconds / 60)}m`}
+          </Text>
+        </View>
+      ) : null}
       {peerTyping ? (
         <View style={[styles.typingBanner, { backgroundColor: colors.primaryLight }]}>
           <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '600' }}>Typing...</Text>
@@ -1034,8 +1214,13 @@ export default function ChatRoomScreen() {
             }
             const isMine = item.senderId === user?.id;
             const isSelected = selectedIds.includes(item.id);
-            const bubbleBg = isMine ? colors.bubbleOutgoing : colors.bubbleIncoming;
-            const textColor = isMine ? colors.bubbleOutgoingText : colors.bubbleIncomingText;
+            const isSearchHit = searchMatches.includes(item.id);
+            const bubbleBg = isMine
+              ? activeChatTheme.outBg || colors.bubbleOutgoing
+              : colors.bubbleIncoming;
+            const textColor = isMine
+              ? activeChatTheme.outText || colors.bubbleOutgoingText
+              : colors.bubbleIncomingText;
             const att = item.attachments[0];
             const isAnimatedEmoji =
               !item.deleted &&
@@ -1047,11 +1232,7 @@ export default function ChatRoomScreen() {
             return (
               <TouchableOpacity
                 activeOpacity={0.85}
-                onPress={() => {
-                  if (selectionMode) {
-                    toggleSelectMessage(item.id);
-                  }
-                }}
+                onPress={() => handleBubbleTap(item)}
                 onLongPress={() => {
                   if (selectionMode) {
                     toggleSelectMessage(item.id);
@@ -1068,6 +1249,12 @@ export default function ChatRoomScreen() {
                         borderRadius: 12,
                         paddingHorizontal: 6,
                         paddingVertical: 2,
+                      }
+                    : isSearchHit
+                    ? {
+                        backgroundColor: 'rgba(245, 158, 11, 0.22)',
+                        borderRadius: 12,
+                        paddingHorizontal: 4,
                       }
                     : null,
                   isMine ? { justifyContent: selectionMode ? 'space-between' : 'flex-end' } : { justifyContent: 'flex-start' },
@@ -1225,6 +1412,15 @@ export default function ChatRoomScreen() {
                   )}
 
                   <View style={styles.metaRow}>
+                    {item.starred && !item.deleted ? (
+                      <Ionicons name="star" size={11} color="#F59E0B" style={{ marginRight: 4 }} />
+                    ) : null}
+                    {item.silent && !item.deleted ? (
+                      <Ionicons name="notifications-off" size={11} color={textColor} style={{ marginRight: 4, opacity: 0.7 }} />
+                    ) : null}
+                    {item.scheduledFor && new Date(item.scheduledFor).getTime() > Date.now() ? (
+                      <Ionicons name="time-outline" size={11} color={textColor} style={{ marginRight: 4, opacity: 0.8 }} />
+                    ) : null}
                     {item.editedAt && !item.deleted ? (
                       <Text style={{ color: textColor, fontSize: 10, opacity: 0.65, marginRight: 4 }}>edited</Text>
                     ) : null}
@@ -1305,7 +1501,8 @@ export default function ChatRoomScreen() {
         {text.trim().length > 0 ? (
           <TouchableOpacity
             style={[styles.sendBtn, { backgroundColor: colors.primary }]}
-            onPress={handleSend}
+            onPress={() => handleSend()}
+            onLongPress={() => setSendOptionsOpen(true)}
             disabled={sending}
           >
             <Ionicons name="send" size={19} color="#FFFFFF" />
@@ -1342,6 +1539,31 @@ export default function ChatRoomScreen() {
                 >
                   <Ionicons name="arrow-undo-outline" size={20} color={colors.text} />
                   <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Reply</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.sheetItem}
+                  onPress={() => selectedMsg && handleToggleStar(selectedMsg)}
+                >
+                  <Ionicons
+                    name={selectedMsg.starred ? 'star' : 'star-outline'}
+                    size={20}
+                    color={selectedMsg.starred ? '#F59E0B' : colors.text}
+                  />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                    {selectedMsg.starred ? 'Unstar' : 'Star message'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.sheetItem}
+                  onPress={() =>
+                    selectedMsg &&
+                    handlePinMessage(pinnedMessage?.id === selectedMsg.id ? null : selectedMsg.id)
+                  }
+                >
+                  <Ionicons name="pin-outline" size={20} color={colors.primary} />
+                  <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>
+                    {pinnedMessage?.id === selectedMsg.id ? 'Unpin message' : 'Pin message'}
+                  </Text>
                 </TouchableOpacity>
                 {selectedMsg.senderId === user?.id && selectedMsg.messageType === 'text' ? (
                   <TouchableOpacity
@@ -1508,6 +1730,152 @@ export default function ChatRoomScreen() {
             />
           ) : null}
         </View>
+      </Modal>
+
+      {/* Telegram-style Silent Send & Schedule Message Modal */}
+      <Modal
+        visible={sendOptionsOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSendOptionsOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setSendOptionsOpen(false)}
+        >
+          <View style={[styles.sheet, { backgroundColor: colors.surface }]}>
+            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800', marginBottom: 4 }}>
+              Send Options (Telegram-style)
+            </Text>
+            <TouchableOpacity
+              style={styles.sheetItem}
+              onPress={() => {
+                setSendOptionsOpen(false);
+                handleSend({ silent: true });
+              }}
+            >
+              <Ionicons name="notifications-off-outline" size={20} color={colors.primary} />
+              <View>
+                <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Send without sound</Text>
+                <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>Delivers silently with no push notification</Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.sheetItem}
+              onPress={() => {
+                setSendOptionsOpen(false);
+                handleSend({ scheduledFor: new Date(Date.now() + 10 * 60 * 1000).toISOString() });
+              }}
+            >
+              <Ionicons name="time-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Schedule in 10 minutes</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.sheetItem}
+              onPress={() => {
+                setSendOptionsOpen(false);
+                handleSend({ scheduledFor: new Date(Date.now() + 60 * 60 * 1000).toISOString() });
+              }}
+            >
+              <Ionicons name="time-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Schedule in 1 hour</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.sheetItem}
+              onPress={() => {
+                setSendOptionsOpen(false);
+                const t = new Date();
+                t.setDate(t.getDate() + 1);
+                t.setHours(9, 0, 0, 0);
+                handleSend({ scheduledFor: t.toISOString() });
+              }}
+            >
+              <Ionicons name="sunny-outline" size={20} color={colors.primary} />
+              <Text style={{ color: colors.text, fontSize: 15, fontWeight: '600' }}>Schedule Tomorrow 9:00 AM</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* FB Messenger Theme & WhatsApp Disappearing Messages Modal */}
+      <Modal
+        visible={themeModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setThemeModalOpen(false)}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={() => setThemeModalOpen(false)}
+        >
+          <TouchableOpacity activeOpacity={1} style={[styles.sheet, { backgroundColor: colors.surface }]}>
+            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800' }}>Chat Theme</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingVertical: 6 }}>
+              {CHAT_THEMES.map((t) => {
+                const active = chatThemeKey === t.key;
+                return (
+                  <TouchableOpacity
+                    key={t.key}
+                    onPress={() => selectChatTheme(t.key)}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 16,
+                      borderWidth: active ? 2 : 1,
+                      borderColor: active ? colors.primary : colors.border,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 16,
+                        height: 16,
+                        borderRadius: 8,
+                        backgroundColor: t.outBg || colors.bubbleOutgoing,
+                      }}
+                    />
+                    <Text style={{ color: colors.text, fontSize: 13, fontWeight: '600' }}>{t.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Text style={{ color: colors.text, fontSize: 16, fontWeight: '800', marginTop: 8 }}>
+              Disappearing Messages
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 10, paddingVertical: 4 }}>
+              {(
+                [
+                  [null, 'Off'],
+                  [86400, '24 hours'],
+                  [604800, '7 days'],
+                ] as Array<[number | null, string]>
+              ).map(([sec, lbl]) => {
+                const active = disappearingSeconds === sec;
+                return (
+                  <TouchableOpacity
+                    key={lbl}
+                    onPress={() => handleSetDisappearing(sec)}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 10,
+                      borderRadius: 12,
+                      alignItems: 'center',
+                      backgroundColor: active ? colors.primary : colors.surfaceAlt,
+                    }}
+                  >
+                    <Text style={{ color: active ? '#FFFFFF' : colors.text, fontSize: 13, fontWeight: '700' }}>
+                      {lbl}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </TouchableOpacity>
+        </TouchableOpacity>
       </Modal>
 
       <AttachmentSheet
@@ -1680,6 +2048,22 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   typingBanner: { paddingVertical: 4, paddingHorizontal: 14 },
+  searchBarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  pinnedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   sysWrap: { alignItems: 'center', marginVertical: 8 },
   sysText: { fontSize: 12, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 10 },
   msgRow: { flexDirection: 'row', marginVertical: 4 },
@@ -1748,7 +2132,7 @@ const styles = StyleSheet.create({
   sendBtn: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', elevation: 2 },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
   sheet: { borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 18, gap: 12 },
-  emojiBar: { flexDirection: 'row', justifyContent: 'space-around', paddingBottom: 10 },
+  emojiBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-around', gap: 10, paddingBottom: 10 },
   sheetItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
   cardBubble: {
     flexDirection: 'row',

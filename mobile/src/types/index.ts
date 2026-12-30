@@ -79,6 +79,10 @@ export interface ChatMessage {
   attachments: MessageAttachment[];
   reactions: MessageReaction[];
   status: 'sent' | 'delivered' | 'read';
+  silent?: boolean;
+  expiresAt?: string | null;
+  scheduledFor?: string | null;
+  starred?: boolean;
 }
 
 export interface ContactItem {
