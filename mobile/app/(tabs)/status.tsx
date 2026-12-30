@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,21 +17,27 @@ import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import * as DocumentPicker from 'expo-document-picker';
+import { Audio, ResizeMode, Video } from 'expo-av';
 import { Avatar } from '../../src/components/Avatar';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { useTheme } from '../../src/contexts/ThemeContext';
 import { useAppLock } from '../../src/contexts/AppLockContext';
-import { apiRequest } from '../../src/lib/api';
+import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
 
 interface StatusItem {
   id: string;
   userId: string;
   displayName: string;
   avatarUrl: string | null;
-  statusType: 'text' | 'image';
+  statusType: 'text' | 'image' | 'video';
   body: string;
   bgColor: string;
   mediaUrl: string | null;
+  audioUrl?: string | null;
+  audioTitle?: string | null;
+  durationSeconds?: number | null;
+  trimStartSeconds?: number;
   expiresAt: string;
   createdAt: string;
   viewCount: number;
@@ -79,6 +85,59 @@ export default function StatusScreen() {
   const [loadingViewers, setLoadingViewers] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
+
+  // Video status & Photo+Song composer state
+  const [statusMuted, setStatusMuted] = useState(false);
+  const bgSoundRef = useRef<Audio.Sound | null>(null);
+  const videoRef = useRef<Video | null>(null);
+
+  const [photoDraft, setPhotoDraft] = useState<{ uri: string; fileName: string } | null>(null);
+  const [photoCaption, setPhotoCaption] = useState('');
+  const [pickedSong, setPickedSong] = useState<{ uri: string; name: string; mimeType: string } | null>(null);
+
+  const [videoDraft, setVideoDraft] = useState<{ uri: string; fileName: string; mimeType: string } | null>(null);
+  const [videoCaption, setVideoCaption] = useState('');
+  const [videoDurationSec, setVideoDurationSec] = useState('30');
+  const [videoStartSec, setVideoStartSec] = useState('0');
+
+  // Auto-play background song when viewing a Photo Status with audio
+  useEffect(() => {
+    let cancelled = false;
+    const stopPrev = async () => {
+      if (bgSoundRef.current) {
+        await bgSoundRef.current.unloadAsync().catch(() => {});
+        bgSoundRef.current = null;
+      }
+    };
+    stopPrev();
+    if (viewing && viewing.statusType === 'image' && viewing.audioUrl) {
+      Audio.setAudioModeAsync({ playsInSilentModeIOS: true })
+        .then(() =>
+          Audio.Sound.createAsync(
+            { uri: viewing.audioUrl! },
+            { shouldPlay: true, isLooping: true, isMuted: statusMuted }
+          )
+        )
+        .then(({ sound }) => {
+          if (cancelled) {
+            sound.unloadAsync().catch(() => {});
+          } else {
+            bgSoundRef.current = sound;
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      stopPrev();
+    };
+  }, [viewing?.id, viewing?.audioUrl]);
+
+  useEffect(() => {
+    if (bgSoundRef.current) {
+      bgSoundRef.current.setIsMutedAsync(statusMuted).catch(() => {});
+    }
+  }, [statusMuted]);
 
   const toggleLike = async (item: StatusItem) => {
     const nextLiked = !item.likedByMe;
@@ -198,7 +257,15 @@ export default function StatusScreen() {
     }
   };
 
-  const postPhotoStatus = async () => {
+  const openMediaChoice = () => {
+    Alert.alert('Add Status', 'Choose what you want to share (24 hours):', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: '📷 Photo (+ optional Song)', onPress: pickPhotoForStatus },
+      { text: '🎥 Video (set time)', onPress: pickVideoForStatus },
+    ]);
+  };
+
+  const pickPhotoForStatus = async () => {
     setPickerActive(true);
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -213,11 +280,65 @@ export default function StatusScreen() {
       });
       if (result.canceled || !result.assets[0]) return;
       const asset = result.assets[0];
-      setUploading(true);
+      setPhotoCaption('');
+      setPickedSong(null);
+      setPhotoDraft({
+        uri: asset.uri,
+        fileName: (asset.fileName || 'status.jpg').replace(/\.[^.]+$/, '') + '.jpg',
+      });
+    } finally {
+      setPickerActive(false);
+    }
+  };
 
-      // Resize to 960px JPEG (~80-150 KB) for crisp, fast, 100% reliable upload on Android
+  const pickSongForPhoto = async () => {
+    setPickerActive(true);
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: 'audio/*',
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets[0]) return;
+      const song = res.assets[0];
+      setPickedSong({
+        uri: song.uri,
+        name: song.name || 'Song.mp3',
+        mimeType: song.mimeType || 'audio/mpeg',
+      });
+    } finally {
+      setPickerActive(false);
+    }
+  };
+
+  const submitPhotoStatus = async () => {
+    if (!photoDraft) return;
+    setUploading(true);
+    try {
+      let audioObjectKey: string | null = null;
+      let audioTitle: string | null = null;
+      if (pickedSong) {
+        const allowedAudio = [
+          'audio/mpeg',
+          'audio/mp4',
+          'audio/m4a',
+          'audio/x-m4a',
+          'audio/wav',
+          'audio/ogg',
+          'audio/aac',
+        ];
+        const ct = allowedAudio.includes(pickedSong.mimeType) ? pickedSong.mimeType : 'audio/mpeg';
+        const signed = await apiRequest<{ uploadUrl: string; objectKey: string }>(
+          'POST',
+          '/api/statuses/upload-url',
+          { fileName: pickedSong.name, contentType: ct }
+        );
+        await uploadFileToPresignedUrl(signed.uploadUrl, pickedSong.uri, ct);
+        audioObjectKey = signed.objectKey;
+        audioTitle = pickedSong.name.replace(/\.[^.]+$/, '');
+      }
+
       const compressed = await ImageManipulator.manipulateAsync(
-        asset.uri,
+        photoDraft.uri,
         [{ resize: { width: 960 } }],
         {
           compress: 0.72,
@@ -232,17 +353,89 @@ export default function StatusScreen() {
       await apiRequest('POST', '/api/statuses/photo', {
         base64: compressed.base64,
         contentType: 'image/jpeg',
-        fileName: (asset.fileName || 'status.jpg').replace(/\.[^.]+$/, '') + '.jpg',
-        body: '',
+        fileName: photoDraft.fileName,
+        body: photoCaption.trim(),
+        audioObjectKey,
+        audioTitle,
       });
 
+      setPhotoDraft(null);
+      setPickedSong(null);
+      setPhotoCaption('');
       await loadStatuses();
-      Alert.alert('Status Posted', 'Your photo status is now live for 24 hours!');
+      Alert.alert(
+        'Status Posted',
+        audioTitle ? 'Your photo status with song is now live!' : 'Your photo status is now live for 24 hours!'
+      );
     } catch (err) {
       Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not post photo status.');
     } finally {
       setUploading(false);
+    }
+  };
+
+  const pickVideoForStatus = async () => {
+    setPickerActive(true);
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission needed', 'Allow media library access to post a video status.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['videos'],
+        allowsEditing: false,
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      const detectedSec = asset.duration
+        ? Math.min(60, Math.max(5, Math.round(asset.duration / 1000)))
+        : 30;
+      setVideoCaption('');
+      setVideoStartSec('0');
+      setVideoDurationSec(String(detectedSec));
+      setVideoDraft({
+        uri: asset.uri,
+        fileName: asset.fileName || `status-${Date.now()}.mp4`,
+        mimeType:
+          asset.mimeType === 'video/quicktime' || asset.mimeType === 'video/webm'
+            ? asset.mimeType
+            : 'video/mp4',
+      });
+    } finally {
       setPickerActive(false);
+    }
+  };
+
+  const submitVideoStatus = async () => {
+    if (!videoDraft) return;
+    const dur = Math.min(180, Math.max(1, parseInt(videoDurationSec, 10) || 30));
+    const start = Math.max(0, parseInt(videoStartSec, 10) || 0);
+    setUploading(true);
+    try {
+      const signed = await apiRequest<{ uploadUrl: string; objectKey: string }>(
+        'POST',
+        '/api/statuses/upload-url',
+        { fileName: videoDraft.fileName, contentType: videoDraft.mimeType }
+      );
+      await uploadFileToPresignedUrl(signed.uploadUrl, videoDraft.uri, videoDraft.mimeType);
+      await apiRequest('POST', '/api/statuses', {
+        statusType: 'video',
+        body: videoCaption.trim(),
+        bgColor: '#000000',
+        mediaObjectKey: signed.objectKey,
+        durationSeconds: dur,
+        trimStartSeconds: start,
+      });
+      setVideoDraft(null);
+      setVideoCaption('');
+      await loadStatuses();
+      Alert.alert('Status Posted', `Your ${dur}s video status is now live for 24 hours!`);
+    } catch (err) {
+      Alert.alert('Upload failed', err instanceof Error ? err.message : 'Could not post video status.');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -320,7 +513,14 @@ export default function StatusScreen() {
             <View style={{ flex: 1 }}>
               <Text style={[styles.name, { color: colors.text }]}>{item.displayName}</Text>
               <Text style={{ color: colors.textSecondary, fontSize: 13, marginTop: 2 }}>
-                {item.statusType === 'image' ? '📷 Photo' : item.body.slice(0, 32)} · {timeAgo(item.createdAt)}
+                {item.statusType === 'video'
+                  ? `🎥 Video${item.durationSeconds ? ` (${item.durationSeconds}s)` : ''}`
+                  : item.statusType === 'image'
+                  ? item.audioTitle
+                    ? `📷 Photo · ♪ ${item.audioTitle}`
+                    : '📷 Photo'
+                  : item.body.slice(0, 32)}{' '}
+                · {timeAgo(item.createdAt)}
               </Text>
             </View>
           </TouchableOpacity>
@@ -335,7 +535,7 @@ export default function StatusScreen() {
       </TouchableOpacity>
       <TouchableOpacity
         style={[styles.fab, { backgroundColor: colors.fab }]}
-        onPress={postPhotoStatus}
+        onPress={openMediaChoice}
         disabled={uploading}
       >
         {uploading ? (
@@ -396,8 +596,20 @@ export default function StatusScreen() {
                 </Text>
                 <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 12 }}>
                   {timeAgo(viewing.createdAt)}
+                  {viewing.statusType === 'video' && viewing.durationSeconds
+                    ? ` · ${viewing.durationSeconds}s`
+                    : ''}
                 </Text>
               </View>
+              {(viewing.statusType === 'video' || viewing.audioUrl) ? (
+                <TouchableOpacity onPress={() => setStatusMuted((m) => !m)} style={{ padding: 6 }}>
+                  <Ionicons
+                    name={statusMuted ? 'volume-mute' : 'volume-high'}
+                    size={22}
+                    color="#FFFFFF"
+                  />
+                </TouchableOpacity>
+              ) : null}
               {viewing.userId === user?.id ? (
                 <TouchableOpacity onPress={() => deleteStatus(viewing.id)} style={{ padding: 6 }}>
                   <Ionicons name="trash-outline" size={22} color="#FFFFFF" />
@@ -409,7 +621,40 @@ export default function StatusScreen() {
             </View>
 
             <View style={styles.viewerBody}>
-              {viewing.statusType === 'image' ? (
+              {viewing.statusType === 'video' ? (
+                viewing.mediaUrl ? (
+                  <>
+                    <Video
+                      ref={videoRef}
+                      source={{ uri: viewing.mediaUrl }}
+                      style={styles.viewerImg}
+                      resizeMode={ResizeMode.CONTAIN}
+                      shouldPlay
+                      isMuted={statusMuted}
+                      positionMillis={(viewing.trimStartSeconds ?? 0) * 1000}
+                      onPlaybackStatusUpdate={(st) => {
+                        if (!st.isLoaded) return;
+                        const startMs = (viewing.trimStartSeconds ?? 0) * 1000;
+                        const maxMs = viewing.durationSeconds
+                          ? startMs + viewing.durationSeconds * 1000
+                          : null;
+                        if (maxMs && st.positionMillis >= maxMs) {
+                          videoRef.current?.setPositionAsync(startMs).catch(() => {});
+                        }
+                      }}
+                    />
+                    {viewing.body ? (
+                      <View style={styles.captionOverlay}>
+                        <Text style={styles.captionText}>{viewing.body}</Text>
+                      </View>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 14 }}>
+                    Status video URL missing. Pull down to refresh.
+                  </Text>
+                )
+              ) : viewing.statusType === 'image' ? (
                 viewing.mediaUrl && !imgError ? (
                   <>
                     <Image
@@ -426,6 +671,19 @@ export default function StatusScreen() {
                         setImgError(e.nativeEvent?.error || 'Failed to load image');
                       }}
                     />
+                    {viewing.audioTitle ? (
+                      <View style={styles.musicPill}>
+                        <Ionicons name="musical-notes" size={15} color="#FFFFFF" />
+                        <Text style={styles.musicPillText} numberOfLines={1}>
+                          {viewing.audioTitle}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {viewing.body ? (
+                      <View style={[styles.captionOverlay, { bottom: viewing.audioTitle ? 102 : 66 }]}>
+                        <Text style={styles.captionText}>{viewing.body}</Text>
+                      </View>
+                    ) : null}
                     {imgLoading ? (
                       <ActivityIndicator
                         size="large"
@@ -545,6 +803,160 @@ export default function StatusScreen() {
             )}
           </TouchableOpacity>
         ) : null}
+      </Modal>
+
+      {/* Photo (+ optional Song) Status Composer Modal */}
+      <Modal
+        visible={Boolean(photoDraft)}
+        animationType="slide"
+        onRequestClose={() => !uploading && setPhotoDraft(null)}
+      >
+        <View style={styles.mediaComposer}>
+          <View style={styles.composerTop}>
+            <TouchableOpacity onPress={() => !uploading && setPhotoDraft(null)}>
+              <Ionicons name="close" size={28} color="#FFFFFF" />
+            </TouchableOpacity>
+            <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '700' }}>Photo Status</Text>
+            <TouchableOpacity onPress={pickSongForPhoto} disabled={uploading} style={styles.songBtn}>
+              <Ionicons name="musical-notes" size={18} color="#FFFFFF" />
+              <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '700' }}>
+                {pickedSong ? 'Change' : 'Add Song'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          {photoDraft ? (
+            <Image source={{ uri: photoDraft.uri }} style={styles.previewMedia} resizeMode="contain" />
+          ) : null}
+          {pickedSong ? (
+            <View style={styles.selectedSongBar}>
+              <Ionicons name="musical-notes" size={18} color="#25D366" />
+              <Text style={{ color: '#FFFFFF', flex: 1, fontSize: 13 }} numberOfLines={1}>
+                {pickedSong.name}
+              </Text>
+              <TouchableOpacity onPress={() => setPickedSong(null)}>
+                <Ionicons name="close-circle" size={20} color="rgba(255,255,255,0.7)" />
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          <View style={styles.mediaBottomBar}>
+            <TextInput
+              style={styles.mediaCaptionInput}
+              value={photoCaption}
+              onChangeText={setPhotoCaption}
+              placeholder="Add a caption..."
+              placeholderTextColor="rgba(255,255,255,0.65)"
+              maxLength={300}
+            />
+            <TouchableOpacity
+              style={[styles.postMediaBtn, { backgroundColor: colors.fab }]}
+              onPress={submitPhotoStatus}
+              disabled={uploading}
+            >
+              {uploading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Ionicons name="send" size={20} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Video Status Composer Modal (with Start Time & Duration picker) */}
+      <Modal
+        visible={Boolean(videoDraft)}
+        animationType="slide"
+        onRequestClose={() => !uploading && setVideoDraft(null)}
+      >
+        <View style={styles.mediaComposer}>
+          <View style={styles.composerTop}>
+            <TouchableOpacity onPress={() => !uploading && setVideoDraft(null)}>
+              <Ionicons name="close" size={28} color="#FFFFFF" />
+            </TouchableOpacity>
+            <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '700' }}>Video Status</Text>
+            <View style={{ width: 28 }} />
+          </View>
+          {videoDraft ? (
+            <Video
+              source={{ uri: videoDraft.uri }}
+              style={styles.previewMedia}
+              resizeMode={ResizeMode.CONTAIN}
+              shouldPlay
+              isLooping
+            />
+          ) : null}
+          <View style={styles.timeControls}>
+            <Text style={styles.timeLabel}>Duration (how many seconds to show):</Text>
+            <View style={styles.timeChipsRow}>
+              {['15', '30', '45', '60'].map((sec) => {
+                const active = videoDurationSec === sec;
+                return (
+                  <TouchableOpacity
+                    key={sec}
+                    style={[styles.timeChip, active && { backgroundColor: colors.fab }]}
+                    onPress={() => setVideoDurationSec(sec)}
+                  >
+                    <Text style={styles.timeChipText}>{sec}s</Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TextInput
+                style={styles.timeInput}
+                value={videoDurationSec}
+                onChangeText={setVideoDurationSec}
+                keyboardType="number-pad"
+                placeholder="sec"
+                placeholderTextColor="rgba(255,255,255,0.5)"
+                maxLength={3}
+              />
+            </View>
+            <Text style={[styles.timeLabel, { marginTop: 8 }]}>Start from (seconds):</Text>
+            <View style={styles.timeChipsRow}>
+              {['0', '5', '10', '15', '30'].map((sec) => {
+                const active = videoStartSec === sec;
+                return (
+                  <TouchableOpacity
+                    key={sec}
+                    style={[styles.timeChip, active && { backgroundColor: '#1D4ED8' }]}
+                    onPress={() => setVideoStartSec(sec)}
+                  >
+                    <Text style={styles.timeChipText}>{sec}s</Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TextInput
+                style={styles.timeInput}
+                value={videoStartSec}
+                onChangeText={setVideoStartSec}
+                keyboardType="number-pad"
+                placeholder="0"
+                placeholderTextColor="rgba(255,255,255,0.5)"
+                maxLength={3}
+              />
+            </View>
+          </View>
+          <View style={styles.mediaBottomBar}>
+            <TextInput
+              style={styles.mediaCaptionInput}
+              value={videoCaption}
+              onChangeText={setVideoCaption}
+              placeholder="Add a caption..."
+              placeholderTextColor="rgba(255,255,255,0.65)"
+              maxLength={300}
+            />
+            <TouchableOpacity
+              style={[styles.postMediaBtn, { backgroundColor: colors.fab }]}
+              onPress={submitVideoStatus}
+              disabled={uploading}
+            >
+              {uploading ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Ionicons name="send" size={20} color="#FFFFFF" />
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
       </Modal>
 
       {/* WhatsApp-style Status Viewers Sheet */}
@@ -744,5 +1156,131 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  mediaComposer: {
+    flex: 1,
+    backgroundColor: '#000000',
+    justifyContent: 'space-between',
+    paddingVertical: 16,
+  },
+  previewMedia: {
+    flex: 1,
+    width: '100%',
+  },
+  songBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  selectedSongBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 8,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+  },
+  mediaBottomBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+  },
+  mediaCaptionInput: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    color: '#FFFFFF',
+    borderRadius: 24,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    fontSize: 14.5,
+  },
+  postMediaBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timeControls: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+  },
+  timeLabel: {
+    color: 'rgba(255,255,255,0.85)',
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  timeChipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  timeChip: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+  },
+  timeChipText: {
+    color: '#FFFFFF',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  timeInput: {
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    color: '#FFFFFF',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    width: 58,
+    textAlign: 'center',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  musicPill: {
+    position: 'absolute',
+    bottom: 64,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    maxWidth: '82%',
+  },
+  musicPillText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  captionOverlay: {
+    position: 'absolute',
+    bottom: 66,
+    left: 16,
+    right: 16,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  captionText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    textAlign: 'center',
   },
 });

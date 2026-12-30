@@ -9,7 +9,7 @@ import { asyncHandler, HttpError } from '../middleware/error';
 const router = Router();
 router.use(authenticate, requireActive);
 
-// POST /api/statuses/photo (direct base64 upload — 100% reliable on Android APKs)
+// POST /api/statuses/photo (direct base64 upload — supports optional background song)
 router.post(
   '/photo',
   asyncHandler(async (req, res) => {
@@ -18,8 +18,11 @@ router.post(
       contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']).default('image/jpeg'),
       fileName: z.string().trim().min(1).max(160).default('status.jpg'),
       body: z.string().max(500).default(''),
+      audioObjectKey: z.string().trim().max(400).optional().nullable(),
+      audioTitle: z.string().trim().max(160).optional().nullable(),
+      durationSeconds: z.number().int().min(1).max(180).optional().nullable(),
     });
-    const { base64, contentType, fileName, body } = schema.parse(req.body);
+    const { base64, contentType, fileName, body, audioObjectKey, audioTitle, durationSeconds } = schema.parse(req.body);
     const cleaned = base64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
     const buffer = Buffer.from(cleaned, 'base64');
     if (buffer.length === 0) {
@@ -30,10 +33,10 @@ router.post(
     await uploadBuffer({ objectKey, contentType, body: buffer });
 
     const result = await query(
-      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, expires_at)
-       VALUES ($1, 'image', $2, '#000000', $3, NOW() + INTERVAL '24 hours')
-       RETURNING id, status_type, body, bg_color, expires_at, created_at`,
-      [req.user!.id, body.trim(), objectKey]
+      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, audio_object_key, audio_title, duration_seconds, expires_at)
+       VALUES ($1, 'image', $2, '#000000', $3, $4, $5, $6, NOW() + INTERVAL '24 hours')
+       RETURNING id, status_type, body, bg_color, audio_title, duration_seconds, trim_start_seconds, expires_at, created_at`,
+      [req.user!.id, body.trim(), objectKey, audioObjectKey ?? null, audioTitle ?? null, durationSeconds ?? null]
     );
 
     const mediaUrl = await createPresignedDownloadUrl({ objectKey, expiresInSeconds: 86400 }).catch(() => null);
@@ -41,13 +44,27 @@ router.post(
   })
 );
 
-// POST /api/statuses/upload-url
+// POST /api/statuses/upload-url (supports image, video, and audio/song uploads)
 router.post(
   '/upload-url',
   asyncHandler(async (req, res) => {
     const schema = z.object({
       fileName: z.string().trim().min(1).max(160),
-      contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+      contentType: z.enum([
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'video/mp4',
+        'video/quicktime',
+        'video/webm',
+        'audio/mpeg',
+        'audio/mp4',
+        'audio/m4a',
+        'audio/x-m4a',
+        'audio/wav',
+        'audio/ogg',
+        'audio/aac',
+      ]),
     });
     const { fileName, contentType } = schema.parse(req.body);
     const objectKey = buildObjectKey('messages', `status-${req.user!.id}`, fileName);
@@ -64,10 +81,14 @@ router.get(
     const rows = await query<{
       id: string;
       user_id: string;
-      status_type: 'text' | 'image';
+      status_type: 'text' | 'image' | 'video';
       body: string;
       bg_color: string;
       media_object_key: string | null;
+      audio_object_key: string | null;
+      audio_title: string | null;
+      duration_seconds: number | null;
+      trim_start_seconds: number | null;
       expires_at: Date;
       created_at: Date;
       display_name: string;
@@ -78,6 +99,7 @@ router.get(
       liked_by_me: boolean;
     }>(
       `SELECT s.id, s.user_id, s.status_type, s.body, s.bg_color, s.media_object_key,
+              s.audio_object_key, s.audio_title, s.duration_seconds, COALESCE(s.trim_start_seconds, 0) AS trim_start_seconds,
               s.expires_at, s.created_at,
               p.display_name, p.avatar_object_key,
               (SELECT COUNT(*) FROM status_views sv WHERE sv.status_id = s.id) AS view_count,
@@ -137,6 +159,13 @@ router.get(
           r.media_object_key && isStorageConfigured
             ? await createPresignedDownloadUrl({ objectKey: r.media_object_key, expiresInSeconds: 86400 }).catch(() => null)
             : null,
+        audioUrl:
+          r.audio_object_key && isStorageConfigured
+            ? await createPresignedDownloadUrl({ objectKey: r.audio_object_key, expiresInSeconds: 86400 }).catch(() => null)
+            : null,
+        audioTitle: r.audio_title ?? null,
+        durationSeconds: r.duration_seconds ?? null,
+        trimStartSeconds: Number(r.trim_start_seconds ?? 0),
         expiresAt: r.expires_at,
         createdAt: r.created_at,
         viewCount: Number(r.view_count),
@@ -158,25 +187,39 @@ router.post(
   '/',
   asyncHandler(async (req, res) => {
     const schema = z.object({
-      statusType: z.enum(['text', 'image']),
+      statusType: z.enum(['text', 'image', 'video']),
       body: z.string().max(500).default(''),
       bgColor: z.string().trim().max(20).default('#008069'),
       mediaObjectKey: z.string().trim().max(400).optional().nullable(),
+      audioObjectKey: z.string().trim().max(400).optional().nullable(),
+      audioTitle: z.string().trim().max(160).optional().nullable(),
+      durationSeconds: z.number().int().min(1).max(180).optional().nullable(),
+      trimStartSeconds: z.number().int().min(0).max(600).default(0),
     });
     const data = schema.parse(req.body);
 
     if (data.statusType === 'text' && !data.body.trim()) {
       throw new HttpError(400, 'Status text cannot be empty.', 'EMPTY_STATUS');
     }
-    if (data.statusType === 'image' && !data.mediaObjectKey) {
-      throw new HttpError(400, 'Image object key is required.', 'MEDIA_REQUIRED');
+    if ((data.statusType === 'image' || data.statusType === 'video') && !data.mediaObjectKey) {
+      throw new HttpError(400, 'Media object key is required.', 'MEDIA_REQUIRED');
     }
 
     const result = await query(
-      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, expires_at)
-       VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '24 hours')
-       RETURNING id, status_type, body, bg_color, expires_at, created_at`,
-      [req.user!.id, data.statusType, data.body.trim(), data.bgColor, data.mediaObjectKey ?? null]
+      `INSERT INTO statuses (user_id, status_type, body, bg_color, media_object_key, audio_object_key, audio_title, duration_seconds, trim_start_seconds, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW() + INTERVAL '24 hours')
+       RETURNING id, status_type, body, bg_color, audio_title, duration_seconds, trim_start_seconds, expires_at, created_at`,
+      [
+        req.user!.id,
+        data.statusType,
+        data.body.trim(),
+        data.bgColor,
+        data.mediaObjectKey ?? null,
+        data.audioObjectKey ?? null,
+        data.audioTitle ?? null,
+        data.durationSeconds ?? null,
+        data.trimStartSeconds ?? 0,
+      ]
     );
     res.status(201).json({ status: result.rows[0] });
   })
