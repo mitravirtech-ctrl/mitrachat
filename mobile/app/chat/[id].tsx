@@ -28,6 +28,7 @@ import { useSocket } from '../../src/contexts/SocketContext';
 import { useAppLock } from '../../src/contexts/AppLockContext';
 import { apiRequest, uploadFileToPresignedUrl } from '../../src/lib/api';
 import { ChatWallpaper, getChatWallpaper } from '../../src/lib/wallpaper';
+import { playSendSound } from '../../src/lib/sounds';
 import {
   AnimatedEmojiBubble,
   isSingleOrFewEmojiMessage,
@@ -62,7 +63,7 @@ export default function ChatRoomScreen() {
   const navigation = useNavigation();
   const { user } = useAuth();
   const { colors } = useTheme();
-  const { subscribe, sendTyping } = useSocket();
+  const { subscribe, sendTyping, setActiveConversationId } = useSocket();
   const { hasChatPin, verifyChatPin, setPickerActive } = useAppLock();
   const requiresChatPin = hasChatPin(conversationId);
   const [chatUnlocked, setChatUnlocked] = useState(!requiresChatPin);
@@ -90,9 +91,13 @@ export default function ChatRoomScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setActiveConversationId(conversationId);
       getChatWallpaper(conversationId).then(setWallpaper);
       getChatTypography().then(setTypo);
-    }, [conversationId])
+      return () => {
+        setActiveConversationId(null);
+      };
+    }, [conversationId, setActiveConversationId])
   );
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
@@ -521,6 +526,7 @@ export default function ChatRoomScreen() {
 
     // Show message bubble IMMEDIATELY without waiting for network/database!
     setMessages((prev) => [...prev, optimistic]);
+    playSendSound();
     requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
 
     try {

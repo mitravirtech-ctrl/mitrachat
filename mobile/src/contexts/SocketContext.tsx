@@ -1,9 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, Platform, Vibration } from 'react-native';
 import { router } from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import { getApiBaseUrl, toWebSocketUrl } from '../lib/config';
-import { apiRequest } from '../lib/api';
+import { playInChatReceiveSound, playNotificationChime } from '../lib/sounds';
 import { useAuth } from './AuthContext';
 
 export type SocketEvent = {
@@ -16,12 +16,14 @@ type Listener = (event: SocketEvent) => void;
 interface SocketContextValue {
   connected: boolean;
   sendTyping: (conversationId: string, isTyping: boolean) => void;
+  setActiveConversationId: (conversationId: string | null) => void;
   subscribe: (listener: Listener) => () => void;
 }
 
 const SocketContext = createContext<SocketContextValue>({
   connected: false,
   sendTyping: () => {},
+  setActiveConversationId: () => {},
   subscribe: () => () => {},
 });
 
@@ -30,6 +32,7 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
   const [connected, setConnected] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Set<Listener>>(new Set());
+  const activeConversationIdRef = useRef<string | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const subscribe = useCallback((listener: Listener) => {
@@ -37,6 +40,10 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     return () => {
       listenersRef.current.delete(listener);
     };
+  }, []);
+
+  const setActiveConversationId = useCallback((conversationId: string | null) => {
+    activeConversationIdRef.current = conversationId;
   }, []);
 
   const sendTyping = useCallback((conversationId: string, isTyping: boolean) => {
@@ -54,30 +61,22 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     }
 
     let cancelled = false;
-    let responseSub: Notifications.Subscription | null = null;
 
-    if (Platform.OS !== 'web') {
-      responseSub = Notifications.addNotificationResponseReceivedListener((response) => {
-        const data = response.notification.request.content.data as Record<string, any> | undefined;
-        if (!data) return;
-        if (data.type === 'incoming_call' && data.callId) {
-          if (response.actionIdentifier === 'decline') {
-            apiRequest('POST', `/api/calls/${data.callId}/reject`, {}).catch(() => {});
-            return;
-          }
-          router.push({
-            pathname: '/call/incoming',
-            params: {
-              callId: String(data.callId),
-              callType: data.callType === 'video' ? 'video' : 'audio',
-              callerName: String(data.callerName || 'MitraChat User'),
-              roomName: String(data.roomName || ''),
-            },
-          });
-        } else if (data.type === 'message') {
-          router.push('/(tabs)/chats');
-        }
-      });
+    // Ensure Android notification channels & permission are ready immediately
+    if (Platform.OS === 'android') {
+      Notifications.setNotificationChannelAsync('messages', {
+        name: 'Messages',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'default',
+        vibrationPattern: [0, 250, 150, 250],
+      }).catch(() => {});
+      Notifications.setNotificationChannelAsync('calls', {
+        name: 'Calls',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'default',
+        vibrationPattern: [0, 700, 1000],
+      }).catch(() => {});
+      Notifications.requestPermissionsAsync().catch(() => {});
     }
 
     const connect = async () => {
@@ -90,60 +89,20 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         if (!cancelled) setConnected(true);
       };
 
-      // Ensure Android notification channels, call action buttons & permission are ready
-      if (Platform.OS === 'android') {
-        Notifications.setNotificationChannelAsync('messages', {
-          name: 'Messages',
-          importance: Notifications.AndroidImportance.HIGH,
-          sound: 'default',
-          vibrationPattern: [0, 250, 150, 250],
-        }).catch(() => {});
-        Notifications.setNotificationChannelAsync('calls', {
-          name: 'Calls',
-          importance: Notifications.AndroidImportance.MAX,
-          sound: 'default',
-          vibrationPattern: [0, 700, 1000],
-          lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
-        }).catch(() => {});
-        Notifications.setNotificationCategoryAsync('incoming_call', [
-          {
-            identifier: 'decline',
-            buttonTitle: 'Decline',
-            options: { isDestructive: true, opensAppToForeground: false },
-          },
-          {
-            identifier: 'answer',
-            buttonTitle: 'Answer',
-            options: { opensAppToForeground: true },
-          },
-        ]).catch(() => {});
-        Notifications.requestPermissionsAsync().catch(() => {});
-      }
-
       ws.onmessage = (e) => {
         try {
           const event = JSON.parse(e.data) as SocketEvent;
+
           if (event.type === 'call:incoming' && event.call) {
             if (Platform.OS !== 'web') {
+              playNotificationChime();
               Notifications.scheduleNotificationAsync({
                 content: {
-                  title:
-                    event.call.callType === 'video'
-                      ? 'Incoming video call'
-                      : 'Incoming voice call',
-                  body: 'MitraChat · Tap to answer',
+                  title: `Incoming ${event.call.callType === 'video' ? 'Video' : 'Audio'} Call`,
+                  body: `${event.call.caller?.displayName || 'Someone'} is calling you on MitraChat`,
                   sound: 'default',
-                  priority: Notifications.AndroidNotificationPriority.MAX,
-                  categoryIdentifier: 'incoming_call',
-                  data: {
-                    type: 'incoming_call',
-                    callId: event.call.id,
-                    callType: event.call.callType,
-                    callerName: event.call.caller?.displayName || 'Unknown',
-                    roomName: event.call.roomName || '',
-                  },
                 },
-                trigger: Platform.OS === 'android' ? { channelId: 'calls' } : null,
+                trigger: null,
               }).catch(() => {});
             }
             router.push({
@@ -158,24 +117,47 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
           } else if (
             event.type === 'message:new' &&
             event.message &&
-            event.message.senderId !== user.id &&
-            Platform.OS !== 'web'
+            event.message.senderId !== user.id
           ) {
-            const isBg = AppState.currentState !== 'active';
-            if (isBg || listenersRef.current.size <= 1) {
-              // Discreet notification: never show sender name or message text
-              Notifications.scheduleNotificationAsync({
-                content: {
-                  title: 'MitraChat',
-                  body: 'You have a new message',
-                  sound: 'default',
-                  priority: Notifications.AndroidNotificationPriority.HIGH,
-                  data: { type: 'message', conversationId: event.conversationId },
-                },
-                trigger: Platform.OS === 'android' ? { channelId: 'messages' } : null,
-              }).catch(() => {});
+            const isInThisChat =
+              AppState.currentState === 'active' &&
+              activeConversationIdRef.current === event.conversationId;
+
+            if (isInThisChat) {
+              // Inside the open chat -> WhatsApp-style short soft bubble pop (no banner spam)
+              playInChatReceiveSound();
+            } else {
+              // Outside this chat OR app in background -> Distinct notification chime + banner + vibrate
+              playNotificationChime();
+              if (Platform.OS !== 'web') {
+                try {
+                  Vibration.vibrate(140);
+                } catch {
+                  // ignore
+                }
+                const preview =
+                  event.message.messageType === 'text'
+                    ? event.message.body
+                    : event.message.messageType === 'voice'
+                    ? '🎤 Voice message'
+                    : event.message.messageType === 'image'
+                    ? '📷 Photo'
+                    : event.message.messageType === 'video'
+                    ? '🎥 Video'
+                    : '📎 Document';
+                Notifications.scheduleNotificationAsync({
+                  content: {
+                    title: event.message.senderName || 'New Message',
+                    body: preview || 'Sent you a message',
+                    sound: 'default',
+                    data: { conversationId: event.conversationId },
+                  },
+                  trigger: null,
+                }).catch(() => {});
+              }
             }
           }
+
           for (const listener of listenersRef.current) {
             listener(event);
           }
@@ -201,14 +183,15 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      responseSub?.remove?.();
       wsRef.current?.close();
       wsRef.current = null;
     };
   }, [token, user]);
 
   return (
-    <SocketContext.Provider value={{ connected, sendTyping, subscribe }}>
+    <SocketContext.Provider
+      value={{ connected, sendTyping, setActiveConversationId, subscribe }}
+    >
       {children}
     </SocketContext.Provider>
   );

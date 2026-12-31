@@ -1,4 +1,5 @@
 import '../src/lib/livekitSetup';
+import '../src/lib/notifications';
 import React, { useEffect, useState } from 'react';
 import { Platform, Text, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
