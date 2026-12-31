@@ -112,6 +112,9 @@ export default function ChatRoomScreen() {
   const [manualContactName, setManualContactName] = useState('');
   const [manualContactInfo, setManualContactInfo] = useState('');
   const [viewerImageUrl, setViewerImageUrl] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+  const [loadedImages, setLoadedImages] = useState<Record<string, boolean>>({});
+  const [imageRetryKeys, setImageRetryKeys] = useState<Record<string, number>>({});
   const [pinnedMessage, setPinnedMessage] = useState<{ id: string; body: string; messageType: string } | null>(null);
   const [disappearingSeconds, setDisappearingSeconds] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1301,26 +1304,56 @@ export default function ChatRoomScreen() {
                     <AnimatedEmojiBubble text={item.body} />
                   ) : (
                     <>
-                      {att && item.messageType === 'image' && att.url ? (
-                        <TouchableOpacity
-                          activeOpacity={0.9}
-                          onPress={() => {
-                            if (selectionMode) {
-                              toggleSelectMessage(item.id);
-                            } else {
-                              setViewerImageUrl(att.url!);
-                            }
-                          }}
-                          onLongPress={() => {
-                            if (selectionMode) {
-                              toggleSelectMessage(item.id);
-                            } else {
-                              setSelectedMsg(item);
-                            }
-                          }}
-                        >
-                          <Image source={{ uri: att.url }} style={styles.msgImage} resizeMode="cover" />
-                        </TouchableOpacity>
+                      {att && (item.messageType === 'image' || att.mimeType?.startsWith('image/')) && att.url ? (
+                        failedImages[item.id] ? (
+                          <TouchableOpacity
+                            style={[styles.msgImage, styles.imgFallback, { borderColor: isMine ? 'rgba(255,255,255,0.35)' : colors.border }]}
+                            onPress={() => {
+                              setFailedImages((prev) => ({ ...prev, [item.id]: false }));
+                              setLoadedImages((prev) => ({ ...prev, [item.id]: false }));
+                              setImageRetryKeys((prev) => ({ ...prev, [item.id]: (prev[item.id] ?? 0) + 1 }));
+                              loadMessages();
+                            }}
+                          >
+                            <Ionicons name="refresh-circle-outline" size={32} color={textColor} />
+                            <Text style={{ color: textColor, fontSize: 12, marginTop: 4, fontWeight: '600' }}>
+                              Tap to reload photo
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            activeOpacity={0.9}
+                            onPress={() => {
+                              if (selectionMode) {
+                                toggleSelectMessage(item.id);
+                              } else {
+                                setViewerImageUrl(att.url!);
+                              }
+                            }}
+                            onLongPress={() => {
+                              if (selectionMode) {
+                                toggleSelectMessage(item.id);
+                              } else {
+                                setSelectedMsg(item);
+                              }
+                            }}
+                            style={{ position: 'relative' }}
+                          >
+                            <Image
+                              key={`${item.id}-${imageRetryKeys[item.id] ?? 0}`}
+                              source={{ uri: att.url }}
+                              style={[styles.msgImage, { backgroundColor: 'rgba(0,0,0,0.08)' }]}
+                              resizeMode="cover"
+                              onLoadEnd={() => setLoadedImages((prev) => ({ ...prev, [item.id]: true }))}
+                              onError={() => setFailedImages((prev) => ({ ...prev, [item.id]: true }))}
+                            />
+                            {!loadedImages[item.id] ? (
+                              <View style={[styles.msgImage, styles.imgSpinnerOverlay]}>
+                                <ActivityIndicator size="small" color={isMine ? colors.primary : colors.primary} />
+                              </View>
+                            ) : null}
+                          </TouchableOpacity>
+                        )
                       ) : null}
                       {att && (item.messageType === 'voice' || item.messageType === 'audio') && att.url ? (
                         <TouchableOpacity style={styles.mediaBtn} onPress={() => playAudio(item.id, att.url!)}>
@@ -1338,7 +1371,7 @@ export default function ChatRoomScreen() {
                           </Text>
                         </TouchableOpacity>
                       ) : null}
-                      {att && (item.messageType === 'document' || item.messageType === 'video') && att.url ? (
+                      {att && (item.messageType === 'document' || item.messageType === 'video') && !att.mimeType?.startsWith('image/') && att.url ? (
                         <TouchableOpacity style={styles.mediaBtn} onPress={() => Linking.openURL(att.url!)}>
                           <Ionicons
                             name={item.messageType === 'video' ? 'videocam' : 'document-text'}
@@ -1424,7 +1457,7 @@ export default function ChatRoomScreen() {
                     {item.editedAt && !item.deleted ? (
                       <Text style={{ color: textColor, fontSize: 10, opacity: 0.65, marginRight: 4 }}>edited</Text>
                     ) : null}
-                    <Text style={{ color: textColor, fontSize: 10, opacity: 0.7 }}>
+                    <Text style={{ color: textColor, fontSize: 10, opacity: 0.7, paddingRight: 3 }}>
                       {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </Text>
                     {isMine ? (
@@ -2080,6 +2113,20 @@ const styles = StyleSheet.create({
   },
   replyBox: { borderLeftWidth: 3, paddingLeft: 8, marginBottom: 6 },
   msgImage: { width: 220, height: 180, borderRadius: 10, marginBottom: 6 },
+  imgFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    backgroundColor: 'rgba(0,0,0,0.06)',
+  },
+  imgSpinnerOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   mediaBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4, marginBottom: 4 },
   msgText: { fontSize: 15, lineHeight: 20, flexShrink: 1, paddingRight: 3 },
   metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 4 },

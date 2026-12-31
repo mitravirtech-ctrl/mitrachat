@@ -3,16 +3,16 @@ import React, { useEffect, useState } from 'react';
 import { Platform, Text, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
 
-// Fix Android custom system font clipping (OnePlus/Oppo/Realme/Vivo) where last characters get cut off
+// Fix Android custom system font clipping (OnePlus/Oppo/Realme/Vivo) by forcing bundled static Roboto TTF
 if (Platform.OS === 'android') {
   const TextAny = Text as any;
   const TextInputAny = TextInput as any;
   TextAny.defaultProps = TextAny.defaultProps || {};
   TextAny.defaultProps.allowFontScaling = false;
-  TextAny.defaultProps.style = [{ fontFamily: 'sans-serif' }, TextAny.defaultProps.style];
+  TextAny.defaultProps.style = [{ fontFamily: 'Roboto-Regular' }, TextAny.defaultProps.style];
   TextInputAny.defaultProps = TextInputAny.defaultProps || {};
   TextInputAny.defaultProps.allowFontScaling = false;
-  TextInputAny.defaultProps.style = [{ fontFamily: 'sans-serif' }, TextInputAny.defaultProps.style];
+  TextInputAny.defaultProps.style = [{ fontFamily: 'Roboto-Regular' }, TextInputAny.defaultProps.style];
 }
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -63,6 +63,8 @@ function RootStack() {
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
     ...Ionicons.font,
+    'Roboto-Regular': require('../assets/fonts/Roboto-Regular.ttf'),
+    'Roboto-Bold': require('../assets/fonts/Roboto-Bold.ttf'),
   });
   const [timedOut, setTimedOut] = useState(false);
 
