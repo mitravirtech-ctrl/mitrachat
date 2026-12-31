@@ -76,12 +76,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(JSON.parse(cachedRaw) as UserProfile);
           setLoading(false); // Open app INSTANTLY (0.2s) instead of waiting for Render wake-up!
           refreshUser().catch(() => {});
+          registerForPushNotificationsAsync().catch(() => {});
           return;
         } catch {
           // fall through to normal refresh
         }
       }
       await refreshUser();
+      registerForPushNotificationsAsync().catch(() => {});
       setLoading(false);
     })();
   }, [refreshUser]);
